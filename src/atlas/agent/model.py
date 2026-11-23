@@ -197,6 +197,7 @@ class OpenRouterModel:
         *,
         on_content_delta: Callable[[str], None] | None = None,
         on_thought_delta: Callable[[str], None] | None = None,
+        on_stream_tps: Callable[[float], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
     ) -> ModelResponse:
         """Call OpenRouter with streaming deltas, retry-after backoff, and cancel checks."""
@@ -267,7 +268,12 @@ class OpenRouterModel:
             reraise=True,
         )
         response, timing = retrying(
-            self._complete_once, payload, on_content_delta, on_thought_delta, is_cancelled
+            self._complete_once,
+            payload,
+            on_content_delta,
+            on_thought_delta,
+            on_stream_tps,
+            is_cancelled,
         )
         try:
             message = response["choices"][0]["message"]
@@ -299,6 +305,7 @@ class OpenRouterModel:
         payload: dict[str, Any],
         on_content_delta: Callable[[str], None] | None,
         on_thought_delta: Callable[[str], None] | None,
+        on_stream_tps: Callable[[float], None] | None,
         is_cancelled: Callable[[], bool],
     ) -> tuple[dict[str, Any], CallTiming]:
         if not self.config.api_key.strip():
@@ -318,10 +325,17 @@ class OpenRouterModel:
                 "POST", OPENROUTER_URL, headers=headers, json=payload, timeout=timeout
             ) as resp:
                 return _read_completion(
-                    resp, started, on_content_delta, on_thought_delta, is_cancelled
+                    resp,
+                    started,
+                    on_content_delta,
+                    on_thought_delta,
+                    on_stream_tps,
+                    is_cancelled,
                 )
         resp = self._client.post(OPENROUTER_URL, headers=headers, json=payload)
-        return _read_completion(resp, started, on_content_delta, on_thought_delta, is_cancelled)
+        return _read_completion(
+            resp, started, on_content_delta, on_thought_delta, on_stream_tps, is_cancelled
+        )
 
 
 def _retry_wait(state: RetryCallState) -> float:
@@ -405,6 +419,7 @@ def _read_completion(
     started: float,
     on_content_delta: Callable[[str], None] | None,
     on_thought_delta: Callable[[str], None] | None,
+    on_stream_tps: Callable[[float], None] | None,
     is_cancelled: Callable[[], bool],
 ) -> tuple[dict[str, Any], CallTiming]:
     raw_status = getattr(resp, "status_code", 200)
@@ -421,6 +436,8 @@ def _read_completion(
         )
 
     measured: list[float] = []
+    stream_chars = [0]
+    last_tps_emit = 0.0
     acc = _StreamAcc()
     for payload in _iter_events(resp):
         if is_cancelled():
@@ -433,11 +450,23 @@ def _read_completion(
             for choice in choices:
                 if isinstance(choice, dict):
                     _apply_choice(
-                        acc, choice, started, measured, on_content_delta, on_thought_delta
+                        acc,
+                        choice,
+                        started,
+                        measured,
+                        stream_chars,
+                        on_content_delta,
+                        on_thought_delta,
                     )
                     if choice.get("finish_reason") == "error":
                         detail = choice.get("error") or payload.get("error")
                         raise _stream_error({"error": detail}, resp, started)
+        if on_stream_tps is not None and measured and stream_chars[0] >= 4:
+            now = time.perf_counter()
+            gen_secs = now - (started + measured[0])
+            if gen_secs >= 0.15 and (now - last_tps_emit) >= 0.25:
+                on_stream_tps((stream_chars[0] / 4.0) / gen_secs)
+                last_tps_emit = now
     if not any((acc.content, acc.calls, acc.reasoning, acc.reasoning_content, acc.details)):
         raise ValueError("Unexpected OpenRouter response shape: no streamed message")
 
@@ -540,6 +569,7 @@ def _apply_choice(
     choice: dict[str, Any],
     started: float,
     measured: list[float],
+    stream_chars: list[int],
     on_content_delta: Callable[[str], None] | None,
     on_thought_delta: Callable[[str], None] | None,
 ) -> None:
@@ -560,6 +590,7 @@ def _apply_choice(
         if isinstance(content := piece.get("content"), str) and content:
             acc.content.append(content)
             mark()
+            stream_chars[0] += len(content)
             if on_content_delta is not None:
                 on_content_delta(content)
 
@@ -571,8 +602,10 @@ def _apply_choice(
             if isinstance(val := piece.get(rkey), str) and val:
                 target.append(val)
                 mark()
-                if not emitted_thought and on_thought_delta is not None:
-                    on_thought_delta(val)
+                if not emitted_thought:
+                    stream_chars[0] += len(val)
+                    if on_thought_delta is not None:
+                        on_thought_delta(val)
                     emitted_thought = True
 
         if isinstance(details := piece.get("reasoning_details"), list):
@@ -580,10 +613,12 @@ def _apply_choice(
                 if isinstance(item, dict):
                     _merge_detail(acc, item)
                     mark()
-                    if not emitted_thought and on_thought_delta is not None:
+                    if not emitted_thought:
                         for dkey in ("text", "summary", "content"):
                             if isinstance(dval := item.get(dkey), str) and dval:
-                                on_thought_delta(dval)
+                                stream_chars[0] += len(dval)
+                                if on_thought_delta is not None:
+                                    on_thought_delta(dval)
                                 break
 
         if isinstance(calls := piece.get("tool_calls"), list):
@@ -591,6 +626,12 @@ def _apply_choice(
                 if isinstance(call, dict):
                     _merge_tool_call(acc, call, idx)
                     mark()
+                    fn = call.get("function")
+                    if isinstance(fn, dict):
+                        if isinstance(fname := fn.get("name"), str):
+                            stream_chars[0] += len(fname)
+                        if isinstance(fargs := fn.get("arguments"), str):
+                            stream_chars[0] += len(fargs)
 
 
 def _merge_detail(acc: _StreamAcc, item: dict[str, Any]) -> None:

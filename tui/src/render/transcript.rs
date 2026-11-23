@@ -147,6 +147,7 @@ pub fn render_transcript(frame: &mut Frame<'_>, app: &mut App, area: Rect, theme
 
 fn build_rows(app: &mut App, width: usize, theme: &Theme) -> Vec<Row> {
     let selected = app.selected;
+    let elapsed = app.elapsed_suffix();
     let spinner = SPINNER[(app.ticks as usize / 2) % SPINNER.len()];
     let mut r = Rows {
         list: Vec::new(),
@@ -194,7 +195,10 @@ fn build_rows(app: &mut App, width: usize, theme: &Theme) -> Vec<Row> {
                     _ => "· ".into(),
                 };
                 let label = if *streaming {
-                    "thinking…".into()
+                    match elapsed.as_deref() {
+                        Some(el) => format!("thinking… {el}"),
+                        None => "thinking…".into(),
+                    }
                 } else {
                     format!("thought ({} lines)", text.lines().count().max(1))
                 };
@@ -215,9 +219,15 @@ fn build_rows(app: &mut App, width: usize, theme: &Theme) -> Vec<Row> {
                     }
                 }
             }
-            TranscriptEntry::Tool(tool) => {
-                push_tool(&mut r, idx, tool, selected == Some(idx), spinner, width)
-            }
+            TranscriptEntry::Tool(tool) => push_tool(
+                &mut r,
+                idx,
+                tool,
+                selected == Some(idx),
+                spinner,
+                elapsed.as_deref(),
+                width,
+            ),
             TranscriptEntry::Notice { text, is_error } => {
                 let st = theme.fg([theme.muted_bright, theme.red][usize::from(*is_error)]);
                 for (i, chunk) in wrap_plain(text, width).into_iter().enumerate() {
@@ -241,6 +251,7 @@ fn push_tool(
     tool: &ToolEntry,
     sel: bool,
     spinner: &str,
+    elapsed: Option<&str>,
     width: usize,
 ) {
     let (t, d, hit) = (r.theme, &tool.data, tool.has_details().then_some(idx));
@@ -258,11 +269,15 @@ fn push_tool(
         _ => t.muted_bright,
     };
     let lst = Style::default().fg(fg).bg(bg);
+    let mut header_label = tool.collapsed_label();
+    if tool.running {
+        if let Some(el) = elapsed {
+            header_label.push(' ');
+            header_label.push_str(el);
+        }
+    }
 
-    for (i, chunk) in wrap_plain(&tool.collapsed_label(), width)
-        .into_iter()
-        .enumerate()
-    {
+    for (i, chunk) in wrap_plain(&header_label, width).into_iter().enumerate() {
         let lead = if i == 0 {
             Span::styled(icon.clone(), Style::default().fg(icon_fg).bg(bg))
         } else {

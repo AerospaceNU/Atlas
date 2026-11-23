@@ -9,10 +9,10 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{Activity, App, Mode};
+use crate::app::{tool_display_name, Activity, App, Mode};
 use crate::commands::{CompletionList, COMMANDS};
 use crate::markdown::wrap_plain;
-use crate::protocol::{format_elapsed, format_tokens, price_per_million, CatalogEntry};
+use crate::protocol::{format_tokens, price_per_million, CatalogEntry};
 use crate::render::composer::render_textarea;
 use crate::render::transcript::SPINNER;
 use crate::theme::Theme;
@@ -40,15 +40,18 @@ pub fn render_activity(frame: &mut Frame<'_>, app: &App, area: Rect, theme: &The
     let glyph = SPINNER[(app.ticks as usize / 2) % SPINNER.len()];
     let label = match app.activity.as_ref().unwrap_or(&Activity::Working) {
         Activity::Thinking => "thinking…".into(),
+        Activity::Responding => "responding…".into(),
         Activity::Working => "working…".into(),
-        Activity::ToolCalling(n) if !n.is_empty() => format!("calling {n}…"),
-        Activity::ToolCalling(_) => "calling tool…".into(),
-        Activity::ToolExecuting(n) if !n.is_empty() => format!("running {n}…"),
+        Activity::ToolCalling(n) if !n.is_empty() => {
+            format!("preparing {}…", tool_display_name(n).to_lowercase())
+        }
+        Activity::ToolCalling(_) => "preparing tool…".into(),
+        Activity::ToolExecuting(n) if !n.is_empty() => format!("{}…", tool_display_name(n)),
         Activity::ToolExecuting(_) => "running tool…".into(),
     };
-    let label = match app.activity_since.map(|since| since.elapsed().as_secs()) {
-        Some(secs) if secs >= 5 => format!("{label} {}", format_elapsed(secs)),
-        _ => label,
+    let label = match app.elapsed_suffix() {
+        Some(elapsed) => format!("{label} {elapsed}"),
+        None => label,
     };
     let line = Line::from(vec![
         Span::styled(glyph, theme.fg(theme.accent)),
@@ -253,7 +256,11 @@ pub fn help_lines(app: &App) -> Vec<String> {
     if app.tools.is_empty() {
         lines.push("  (none registered yet)".into());
     } else {
-        lines.extend(app.tools.iter().map(|t| format!("  {t}")));
+        lines.extend(
+            app.tools
+                .iter()
+                .map(|t| format!("  {}", tool_display_name(t))),
+        );
     }
     lines
 }
