@@ -204,6 +204,8 @@ class SceneCard(BaseModel):
         gsd_m: Ground sample distance in metres, when known.
         cloud_cover: Percent cloud, only when ``cloud_status`` is ``value``.
         cloud_status: Why ``cloud_cover`` is or is not a number.
+        clear_fraction: Fraction of the chip, 0 to 1, that its QA mask leaves
+            usable. None until a masked download records one.
         layers: Assets by catalog asset key.
         found_in: Every source that returned this observation.
     """
@@ -229,6 +231,7 @@ class SceneCard(BaseModel):
     processing_version: str | None = None
     cloud_cover: float | None = Field(default=None, ge=0, le=100)
     cloud_status: CloudStatus = CloudStatus.unknown
+    clear_fraction: float | None = Field(default=None, ge=0, le=1)
     layers: dict[str, LayerRef] = Field(default_factory=dict)
     found_in: list[str] = Field(default_factory=list)
 

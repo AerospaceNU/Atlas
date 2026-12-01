@@ -254,6 +254,19 @@ def add_data_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Search and write a manifest; do not download assets",
     )
     data.add_argument(
+        "--mask",
+        action="store_true",
+        help=(
+            "Write <stem>.mask.tif beside each windowed chip from the scene's SCL or "
+            "qa_pixel band (cloud, cirrus, cloud shadow, nodata) and record its clear fraction"
+        ),
+    )
+    data.add_argument(
+        "--mask-snow",
+        action="store_true",
+        help="Also mask snow and saturated pixels; implies --mask",
+    )
+    data.add_argument(
         "--yes",
         action="store_true",
         help=(
@@ -494,6 +507,8 @@ def run_data(
             page_cursors=page_cursors,
             prior_manifest=prior_manifest,
             assume_yes=bool(getattr(args, "yes", False)),
+            mask=bool(getattr(args, "mask", False) or getattr(args, "mask_snow", False)),
+            mask_snow=bool(getattr(args, "mask_snow", False)),
         )
     )
 
@@ -664,6 +679,8 @@ async def execute_pull(
     page_cursors: Mapping[str, str | None] | None = None,
     prior_manifest: Mapping[str, Any] | None = None,
     assume_yes: bool = False,
+    mask: bool = False,
+    mask_snow: bool = False,
 ) -> int:
     """Fan out search, then extract training tables or download native assets.
 
@@ -692,6 +709,8 @@ async def execute_pull(
         page_cursors: Per-source resume cursors.
         prior_manifest: Manifest a resume continues.
         assume_yes: Start the download without a prompt (``--yes``).
+        mask: Write a QA mask beside each windowed chip (``--mask``).
+        mask_snow: Also mask snow and saturated pixels (``--mask-snow``).
     """
     owns_clients = clients is None
     live_clients = dict(clients) if clients is not None else sources(*source_names)
@@ -794,6 +813,8 @@ async def execute_pull(
                     concurrency=concurrency,
                     asset_name=asset_name,
                     bbox=request.bbox,
+                    mask=mask,
+                    mask_snow=mask_snow,
                     on_progress=lambda name, n_saved, total: reporter.source_pull(
                         name, saved=n_saved, total=total
                     ),
@@ -1610,9 +1631,25 @@ def _source_entry(
                 for item in report.for_source(src.source)
                 if item.bytes_read is not None and item.granule_size is not None
             ],
+            "masks": [
+                {
+                    "id": item.scene_id,
+                    "path": _rel(out_dir, item.mask),
+                    "clear_fraction": item.clear_fraction,
+                }
+                for item in report.for_source(src.source)
+                if item.mask is not None
+            ],
         },
         prior_row,
     )
+    # A chip saved without --mask lost its mask file, so its old entry goes too.
+    unmasked = {
+        item.scene_id
+        for item in report.for_source(src.source)
+        if item.status == "saved" and item.mask is None
+    }
+    merged["masks"] = [row for row in merged.get("masks", []) if row.get("id") not in unmasked]
     records = project_records(
         src.scenes,
         stored_scenes(identity_row),
@@ -1629,6 +1666,7 @@ def _source_entry(
     if mapping:
         merged["windows"] = _rewrite_ids(merged.get("windows"), mapping)
         merged["failed"] = _rewrite_ids(merged.get("failed"), mapping)
+        merged["masks"] = _rewrite_ids(merged.get("masks"), mapping)
     return merged
 
 
@@ -1958,6 +1996,7 @@ def _merge_source(current: dict[str, Any], prior: Mapping[str, Any] | None) -> d
         kept["failed"] = _merge_failed(prior.get("failed"), [])
         kept["windows"] = _merge_windows(prior.get("windows"), [])
         kept["previews"] = _extend_str(prior.get("previews"), [])
+        kept["masks"] = _merge_windows(prior.get("masks"), [])
         if rejected:
             kept["next_cursor"] = None
         elif not _cursor_present(current.get("next_cursor")):
@@ -1973,6 +2012,8 @@ def _merge_source(current: dict[str, Any], prior: Mapping[str, Any] | None) -> d
     merged["failed"] = _merge_failed(prior.get("failed"), current.get("failed"))
     merged["windows"] = _merge_windows(prior.get("windows"), current.get("windows"))
     merged["previews"] = _extend_str(prior.get("previews"), current.get("previews"))
+    # This run's mask wins: it may have been made with a different --mask-snow.
+    merged["masks"] = _merge_windows(current.get("masks"), prior.get("masks"))
     return merged
 
 
@@ -2065,6 +2106,8 @@ def _print_run_summary(
                 failure_lines.append(f"{src.source} {item.scene_id}: {detail}")
             if item.preview_error:
                 preview_lines.append(f"{src.source} {item.scene_id}: {item.preview_error}")
+            if item.mask_error:
+                preview_lines.append(f"{src.source} {item.scene_id}: {item.mask_error}")
     console.print()
     console.print(table)
     for line in failure_lines:

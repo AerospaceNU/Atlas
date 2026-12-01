@@ -36,8 +36,18 @@ from atlas.data.cog import (
     encode_cog,
     model_bounds,
     open_cog,
+    read_overview,
 )
 from atlas.data.profiles import AssetNotFound, calibration_for, epsg_hint, resolve_asset
+from atlas.data.qa_mask import (
+    QaGrid,
+    clear_fraction,
+    find_qa_assets,
+    onto_grid,
+    qa_pixel_mask,
+    radsat_mask,
+    scl_mask,
+)
 from atlas.geo.chipmeta import (
     BandInfo,
     Calibration,
@@ -100,6 +110,11 @@ KNOWN_SUFFIXES = (
 # so a later pull of the same area can skip it. The georeferenced file itself
 # is not modified.
 AOI_MARKER_SUFFIX = ".aoi.json"
+# A masked chip gets ``<stem>.mask.tif``: 1 where the scene's QA band marks the
+# pixel unusable, 0 where it is clear.
+MASK_SUFFIX = ".mask.tif"
+# Larger than any level, so read_overview returns full resolution.
+_FULL_RESOLUTION = 1 << 30
 _MAX_NAME_BYTES = 240
 _WINDOWS_RESERVED = frozenset(
     {
@@ -241,12 +256,17 @@ class DownloadOutcome:
     windowed: bool | None = None
     note: str | None = None
     bytes_fetched: int = 0
+    mask: Path | None = None
+    clear_fraction: float | None = None
+    mask_error: str | None = None
 
     def __post_init__(self) -> None:
         if self.error is not None:
             self.error = redact_secrets(self.error)
         if self.note is not None:
             self.note = redact_secrets(self.note)
+        if self.mask_error is not None:
+            self.mask_error = redact_secrets(self.mask_error)
 
 
 @dataclass
@@ -482,6 +502,11 @@ def same_aoi(data_path: Path, bbox: BBox) -> bool:
     return all(stored.get(key) == current[key] for key in ("west", "south", "east", "north"))
 
 
+def mask_path(data_path: Path) -> Path:
+    """``<dir>/<stem>.mask.tif`` beside a chip."""
+    return data_path.with_name(data_path.stem + MASK_SUFFIX)
+
+
 def clear_aoi(data_path: Path) -> None:
     """Remove an AOI marker so it cannot describe a later whole-file download."""
     _unlink_file(aoi_path(data_path))
@@ -561,8 +586,18 @@ async def download_assets(
     deadline_seconds: float | None = None,
     polygon: Sequence[Sequence[float]] | None = None,
     write_sidecar: bool | None = None,
+    mask: bool = False,
+    mask_snow: bool = False,
 ) -> DownloadReport:
     """GET one native-resolution asset per scene, streamed to disk.
+
+    With ``mask``, each windowed chip, saved or skipped, also gets
+    ``<stem>.mask.tif`` from the scene's own SCL or QA_PIXEL band, read over
+    the chip and resampled onto its grid (see ``atlas.data.qa_mask``). The
+    outcome records the mask and its ``clear_fraction``. ``mask_snow`` adds
+    snow and saturated pixels to the mask. A mask failure is recorded in
+    ``mask_error`` and never fails the scene. A chip saved without ``mask``
+    loses any older mask, so none describes different pixels.
 
     Existing non-empty files are skipped, except a GeoTIFF read as a window.
     A file under the pre-rename GOES name (``<id>.nc_data.nc``) counts as
@@ -734,6 +769,12 @@ async def download_assets(
                     # reusable when its marker records this same AOI (and, with a
                     # sidecar, this same polygon).
                     preview, preview_error = await _missing_preview(present)
+                    masked: tuple[Path | None, float | None, str | None] = (None, None, None)
+                    if mask and window:
+                        async with sem:
+                            masked = await _write_mask(
+                                http, clients.get(scene.source), scene, present, None, mask_snow
+                            )
                     await record(
                         make(
                             "skipped",
@@ -741,6 +782,9 @@ async def download_assets(
                             preview=preview,
                             preview_error=preview_error,
                             windowed=True if window else None,
+                            mask=masked[0],
+                            clear_fraction=masked[1],
+                            mask_error=masked[2],
                         )
                     )
                     return
@@ -882,6 +926,14 @@ async def download_assets(
             await record(make("failed", error="download produced no file"))
             return
         preview, preview_error = await _saved_preview(path, chip)
+        saved_mask: tuple[Path | None, float | None, str | None] = (None, None, None)
+        if mask and chip is not None:
+            async with sem:
+                saved_mask = await _write_mask(
+                    http, clients.get(scene.source), scene, path, chip, mask_snow
+                )
+        else:
+            _unlink_file(mask_path(path))
         await record(
             make(
                 "saved",
@@ -893,6 +945,9 @@ async def download_assets(
                 windowed=windowed_flag,
                 note="; ".join(notes) or None,
                 bytes_fetched=bytes_fetched,
+                mask=saved_mask[0],
+                clear_fraction=saved_mask[1],
+                mask_error=saved_mask[2],
             )
         )
 
@@ -927,6 +982,83 @@ async def _missing_preview(path: Path) -> tuple[Path | None, str | None]:
     if existing.is_file() and not existing.is_symlink():
         return existing, None
     return await _saved_preview(path, None)
+
+
+async def _write_mask(
+    http: httpx.AsyncClient,
+    client: DataPullClient | None,
+    scene: Scene,
+    data_path: Path,
+    chip: CogRead | None,
+    mask_snow: bool,
+) -> tuple[Path | None, float | None, str | None]:
+    """Write the QA mask beside a chip; return its path, clear fraction, or the error.
+
+    ``chip`` is the window just read, or None for a chip on disk, which is
+    then read back for its grid. An older mask is removed first, so a failure
+    never leaves one that describes other pixels.
+    """
+    target = mask_path(data_path)
+    partial = partial_path(target)
+    _unlink_file(target)
+    try:
+        qa = find_qa_assets(scene)
+        if qa is None:
+            return None, None, "mask not written: the scene has no SCL or qa_pixel asset"
+        if chip is None:
+            chip = await read_overview(data_path, min_long_side=_FULL_RESOLUTION)
+        values, outside = await _qa_on_chip(http, client, qa.asset, chip)
+        if qa.kind == "scl":
+            masked = scl_mask(values, mask_snow=mask_snow)
+        else:
+            masked = qa_pixel_mask(values, mask_snow=mask_snow)
+        masked |= outside
+        if mask_snow and qa.radsat is not None:
+            radsat, radsat_outside = await _qa_on_chip(http, client, qa.radsat[1], chip)
+            masked |= radsat_mask(radsat) | radsat_outside
+        _unlink_symlink(partial)
+        partial.write_bytes(
+            encode_cog(
+                CogRead(
+                    array=masked.astype("uint8")[None],
+                    origin_x=chip.origin_x,
+                    origin_y=chip.origin_y,
+                    pixel_size_x=chip.pixel_size_x,
+                    pixel_size_y=chip.pixel_size_y,
+                    epsg=chip.epsg,
+                    col_off=chip.col_off,
+                    row_off=chip.row_off,
+                    bytes_fetched=0,
+                )
+            )
+        )
+        _commit_partial(partial, target)
+        return target, clear_fraction(masked), None
+    except Exception as exc:
+        _unlink_file(partial)
+        return None, None, f"mask not written: {describe_error(exc)}"
+
+
+async def _qa_on_chip(
+    http: httpx.AsyncClient,
+    client: DataPullClient | None,
+    asset: Asset,
+    chip: CogRead,
+) -> QaGrid:
+    """Read a QA asset over the chip's extent and resample it onto the chip grid."""
+    href = await _signed_href(client, asset.href)
+    headers = await client.download_headers(href) if client is not None else {}
+    cog = await open_cog(http, href, headers=headers)
+    if cog.epsg != chip.epsg:
+        raise CogUnsupportedError(f"QA band is EPSG:{cog.epsg}, the chip is EPSG:{chip.epsg}")
+    height, width = chip.array.shape[1:]
+    read = await cog.read_window(
+        west=chip.origin_x,
+        south=chip.origin_y - height * chip.pixel_size_y,
+        east=chip.origin_x + width * chip.pixel_size_x,
+        north=chip.origin_y,
+    )
+    return onto_grid(read, chip)
 
 
 def _is_tiff_path(path: Path) -> bool:
@@ -1071,13 +1203,14 @@ def retire_product(path: Path) -> None:
 
     A regular file is moved to ``<name>.stale`` beside itself. A symlink is
     unlinked and not followed. Directories are left alone. A GeoTIFF's
-    ``<stem>.preview.png``, AOI marker, and metadata sidecar are retired with it, so neither
-    outlives its data.
+    ``<stem>.preview.png``, AOI marker, metadata sidecar, and mask are retired
+    with it, so none outlives its data.
     """
     if _is_tiff_path(path) and not path.name.endswith(".stale"):
         _retire_one(preview_path(path))
         _retire_one(aoi_path(path))
         _retire_one(sidecar_path(path))
+        _retire_one(mask_path(path))
     _retire_one(path)
 
 

@@ -38,6 +38,7 @@ _MANIFEST_FIELDS = {
     "failed",
     "windows",
     "previews",
+    "masks",
 }
 
 
