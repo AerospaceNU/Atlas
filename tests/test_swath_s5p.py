@@ -39,9 +39,9 @@ PRODUCTS = {
 }
 
 
-def _swath_nc(path: Path, var: str, level: float) -> bytes:
+def _swath_nc(path: Path, var: str, level: float, lat0: float = 51.0) -> bytes:
     scan, pix = np.mgrid[0:N_SCAN, 0:N_PIX].astype(np.float64)
-    lat = 51.0 + scan * 0.0225  # ~2.5 km along track
+    lat = lat0 + scan * 0.0225  # ~2.5 km along track
     lon = -0.3 + pix * 0.0425 + scan * 0.002  # ~3 km across
     values = (level * (1.0 + 0.01 * scan)).astype(np.float32)
     values[0, 0] = FILL
@@ -99,7 +99,12 @@ def _pull(
         first = scenes[0].datetime
         scenes = [s.model_copy(update={"datetime": first}) for s in scenes]
     files = {
-        s.id: _swath_nc(tmp_path / f"{var}{day}.nc", var, level * day)
+        s.id: _swath_nc(
+            tmp_path / f"{var}{day}.nc",
+            var,
+            level * day,
+            lat0=10.0 if same_date and day > 1 else 51.0,
+        )
         for day, s in enumerate(scenes, 1)
     }
 
@@ -199,7 +204,7 @@ def test_live_catalogue_asset_key_netcdf_resolves(collection: str) -> None:
 
 
 def test_two_orbits_on_one_date_mosaic(tmp_path: Path) -> None:
-    """merge='mosaic' over swath orbits grids each one; live NO2 failed on the coverage mask."""
+    """merge='mosaic' over swath orbits grids each; an orbit missing the AOI is skipped."""
     store = LocalArtifactStore(tmp_path / "ws")
     scenes = _pull(store, tmp_path, "sentinel-5p-l2-no2-offl", days=2, same_date=True)
     out: Any = PrepareStackTool().run(

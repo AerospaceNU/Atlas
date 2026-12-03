@@ -193,3 +193,16 @@ def test_sparse_count_layer_gets_a_visible_stretch() -> None:
     lo, hi, warning = _stretch(values, "p2-98")
     assert (lo, hi) == (0.0, 16.0) and warning is not None and "sparse" in warning
     assert _stretch(np.full(10, 4.0), "p2-98")[2] == "constant layer: stretch is degenerate"
+
+
+def test_coarse_grid_map_is_enlarged_not_a_postage_stamp(
+    stack_and_store: tuple[Stack, LocalArtifactStore],
+) -> None:
+    """A tiny raster (TROPOMI, SMAP scale) is drawn with enlarged cells, scale bar still true."""
+    from atlas.geo.render import _upscale_factor
+
+    assert _upscale_factor((17, 23), 650, 450) == 26
+    assert _upscale_factor((600, 900), 650, 450) == 1
+    _, store = stack_and_store
+    out = RenderMapTool().run({"stack": "aoi", "layers": ["red"], "attach": False}, store)
+    assert "cells enlarged" in out.text

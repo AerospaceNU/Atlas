@@ -1143,7 +1143,17 @@ def _qa_for_date(
     out: _QaOut,
     report: PrepareReport,
 ) -> None:
-    raws = [_read_tile(t, ctx, qa=True)[0] for t in tiles]
+    raws = []
+    for tile in tiles:
+        try:
+            raws.append(_read_tile(tile, ctx, qa=True)[0])
+        except GeoError as exc:
+            # Mosaic: an orbit or tile that misses the AOI is skipped, as for the data layers.
+            if ctx.merge == "mosaic" and len(tiles) > 1 and "does not overlap" in str(exc):
+                continue
+            raise
+    if not raws:
+        raise StackError(fix("no QA tile overlaps the grid.", "bbox=[...] inside the pulled area"))
     raw = raws[0] if len(raws) == 1 else _composite(raws)
     del raws
     preset = str(tiles[0].chip.qa_preset) if tiles[0].chip is not None else ""
