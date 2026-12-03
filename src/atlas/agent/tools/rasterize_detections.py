@@ -182,7 +182,11 @@ def _rasterize(
     if binned.no_frp:
         notes.append(f"{binned.no_frp} detection(s) without FRP skipped")
     if not scenes:
-        notes.append("no detections in the window; the layer is all zeros")
+        notes.append(
+            "no detections in the window; the layer is all zeros. FIRMS here is near-real-time "
+            "data: an older window also returns nothing (firms_viirs_noaa21 reaches back "
+            "to 2024-01, the others about 3 months)"
+        )
     out = Stack.create(
         adir,
         id=stack_id,

@@ -309,6 +309,10 @@ def _stretch(values: NDArray[np.float64], spec: str) -> tuple[float, float, str 
         lo, hi = float(values.min()), float(values.max())
     else:
         lo, hi = (float(v) for v in np.nanpercentile(values, [2, 98]))
+    if hi <= lo and key == "p2-98" and float(values.max()) > float(values.min()):
+        # A sparse layer (fire counts, detections: mostly one value) has equal percentiles;
+        # stretch to its full range so the few non-background cells show.
+        return float(values.min()), float(values.max()), "sparse layer: stretched min..max"
     if hi <= lo:
         eps = max(abs(hi) * 1e-6, 1e-6)
         return hi - eps, hi, "constant layer: stretch is degenerate"

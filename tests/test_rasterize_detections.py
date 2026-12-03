@@ -171,3 +171,25 @@ def test_get_satellite_data_still_refuses_firms_download(tmp_path: Path) -> None
 def test_window_defaults_from_stack(stack_and_store: tuple[Stack, LocalArtifactStore]) -> None:
     stack, _ = stack_and_store
     assert rd._stack_window(stack) == (date(2024, 6, 1), date(2024, 6, 1))
+
+
+def test_empty_window_note_explains_nrt_coverage(
+    stack_and_store: tuple[Stack, LocalArtifactStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, store = stack_and_store
+    _patch_firms(monkeypatch, "")
+    out = RasterizeDetectionsTool().run({"stack": "aoi", "name": "none"}, store)
+    assert "all zeros" in out.text and "firms_viirs_noaa21" in out.text
+
+
+def test_sparse_count_layer_gets_a_visible_stretch() -> None:
+    """Mostly-zero layers (99% background) must not collapse to a blank p2-98 stretch."""
+    import numpy as np
+
+    from atlas.geo.render import _stretch
+
+    values = np.zeros(1000)
+    values[:5] = [3.0, 1.0, 16.0, 2.0, 1.0]
+    lo, hi, warning = _stretch(values, "p2-98")
+    assert (lo, hi) == (0.0, 16.0) and warning is not None and "sparse" in warning
+    assert _stretch(np.full(10, 4.0), "p2-98")[2] == "constant layer: stretch is degenerate"
