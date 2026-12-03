@@ -132,14 +132,31 @@ def _write_csv(points: list[Any], path: Any) -> None:
             )
 
 
-def _chart(points: list[Any], path: Any, what: str, trend: Any) -> Any:
+def _series_unit(request: TimeSeriesInput, stack: Any, points: list[Any]) -> str:
+    """Return the physical unit of the series: the layer's, or the index catalogue's."""
+    from atlas.geo.indices import INDEX_CATALOGUE
+
+    if request.index:
+        spec = INDEX_CATALOGUE.get(request.index.strip().lower())
+        return str(spec["unit"]) if spec else ""
+    if request.layer and points:
+        return str(stack.layer(request.layer, date=points[0].date).unit)
+    return ""
+
+
+def _chart(points: list[Any], path: Any, what: str, trend: Any, unit: str = "") -> Any:
     """Draw the series with `charts.line_chart`."""
-    from atlas.geo import charts, temporal
+    from atlas.geo import charts, temporal, units
 
     xs = [temporal.decimal_year(p.date) for p in points]
     linear = "linear" if trend is not None and trend.kind == "ols" else None
     return charts.line_chart(
-        xs, {what: [p.value for p in points]}, title=f"{what} by date", path=path, trend=linear
+        xs,
+        {what: [p.value for p in points]},
+        title=f"{what} by date",
+        ylabel=units.label(unit).strip(" []"),
+        path=path,
+        trend=linear,
     )
 
 
@@ -175,10 +192,11 @@ def _analyse(
     request: TimeSeriesInput, stack: Any, points: list[Any], zone_px: Any, store: LocalArtifactStore
 ) -> Any:
     from atlas.agent.tools._geo import _rel
-    from atlas.geo import paths, temporal
+    from atlas.geo import paths, temporal, units
     from atlas.geo.results import GeoResult, sig4
     from atlas.geo.stack import hash_params
 
+    unit = _series_unit(request, stack, points)
     what = request.layer or request.index or "value"
     trend = _resolve_trend(request, points, temporal)
     adir = paths.analysis_dir(store, ensure=True)
@@ -191,14 +209,14 @@ def _analyse(
     _write_csv(points, csv_path)
     artifacts = [csv_path]
     if request.chart:
-        png = _chart(points, adir / "figures" / f"{stem}.png", what, trend)
-        _sidecar(png, stack, what, request, points)
+        png = _chart(points, adir / "figures" / f"{stem}.png", what, trend, unit)
+        _sidecar(png, stack, what, request, points, unit)
         artifacts.append(png)
     flagged = [p for p in points if p.flagged]
     n_zone = points[0].n_zone if points else 0
     ha = n_zone * stack.pixel_area_m2 / 1e4
     summary = [
-        f"{request.stat} of {what}: {len(points)} dates {points[0].date}..{points[-1].date}; "
+        f"{request.stat} of {what}{units.label(unit)}: {len(points)} dates {points[0].date}..{points[-1].date}; "
         f"zone {n_zone} px = {sig4(ha)} ha",
         *_extremes(points),
     ]
@@ -222,6 +240,7 @@ def _analyse(
         artifacts=artifacts,
         numbers={
             "dates": len(points),
+            "unit": unit,
             "flagged": len(flagged),
             "trend_kind": trend.kind if trend else None,
             "slope_per_year": trend.slope_per_year if trend else None,
@@ -243,7 +262,9 @@ def _trend_line(request: TimeSeriesInput, trend: Any, n_dates: int) -> str:
     )
 
 
-def _sidecar(png: Any, stack: Any, what: str, request: TimeSeriesInput, points: list[Any]) -> None:
+def _sidecar(
+    png: Any, stack: Any, what: str, request: TimeSeriesInput, points: list[Any], unit: str = ""
+) -> None:
     import json
     from pathlib import Path
 
@@ -255,6 +276,7 @@ def _sidecar(png: Any, stack: Any, what: str, request: TimeSeriesInput, points: 
                 "schema": "atlas.figure/1",
                 "stack_id": stack.id,
                 "layers": [what],
+                "unit": unit,
                 "stat": request.stat,
                 "dates": [points[0].date, points[-1].date],
                 "png_bytes": path.stat().st_size,

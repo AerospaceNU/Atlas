@@ -24,7 +24,7 @@ Stacks, figures, tables, exports and pulls persist across sessions: a new sessio
 inspect_stack(stack="latest") opens the newest stack.
 
 ## topic: masks
-Clouds and bad pixels are QA planes in the stack, never burned into the data. Valid pixels for areas: finite in the used layers AND none of nodata, saturated, cloud, cloud_shadow, cirrus, outside_aoi. Snow, water and adjacent stay valid.
+Clouds and bad pixels are QA planes in the stack, never burned into the data. Valid pixels for areas: finite in the used layers AND none of nodata, saturated, cloud (lowqual planes are stored as cloud), cloud_shadow, cirrus, outside_aoi. Snow, water and adjacent stay valid.
 mask="clear" (default) applies that rule. mask="none" ignores QA. A list of semantics picks exactly those.
 mask_with=[stack ids] adds the QA planes of other stacks on the same grid, e.g. the product of cloud_mask.
 prepare_stack: qa="auto" builds planes from SCL, QA_PIXEL or Fmask; dilate_px=2 grows cloud, shadow and cirrus on Sentinel-2.
@@ -97,5 +97,22 @@ SAR: urban and vegetated areas give double-bounce returns that fool fixed-thresh
 Landsat GeoTIFFs use PixelIsPoint; the reader shifts half a pixel.
 change_detect difference is post minus pre; the dnbr preset assumes pre minus post, so negate before classifying.
 Fixed thresholds (dNBR classes, water, flood) are fire-, scene- and sensor-specific, not calibrated. Say so.
-One UTM zone per AOI. FIRMS, GIBS and browse sources are search-only here; use atlas data for them.
+One UTM zone per AOI. GIBS and browse sources are search-only here; use atlas data for them. FIRMS is search-only too, except that rasterize_detections bins its detections onto a stack grid.
 Stacks and pulls persist across sessions under .atlas/analysis and .atlas/data. There is no download limit; the 36 MP window cap is a memory guard.
+
+## topic: lst
+Sentinel-3 SLSTR land surface temperature, source cdse_sentinel3_slstr_lst (needs CDSE_USERNAME and CDSE_PASSWORD; swath product, ~1 km, no cloud filter in search so set max_cloud_cover).
+get_satellite_data(data_type="thermal", sources=["cdse_sentinel3_slstr_lst"], assets=["lst"], download=true) also fetches the scene's geodetic file (latitudes/longitudes) and the flags file, whole, as NetCDF. prepare_stack(scenes="last_pull", bands=["lst"], bbox=[w,s,e,n]) grids the located pixels onto a UTM grid: nearest pixel within one source pixel when the cell is under 1.5 source pixels, else the mean of the pixels in the cell (then each QA plane is flagged when any pixel in the cell is). Pass bbox or polygon; without it the grid is the whole swath.
+The layer is lst in K (unit K, quantity temperature). The stack's cloud plane comes from flags_in confidence_in bit 14 (summary_cloud), nodata from bit 5 (unfilled); they are QA planes, never burned into the data, so band_math/time_series/area_table mask them with the default mask="clear".
+For degrees Celsius use band_math(expression="lst - 273.15", unit="degC", name=...). An expression with operators loses the unit unless you pass unit=. Differences between two dates stay in K (a delta, not an absolute temperature).
+Orphan pixels and the 500 m tx grid are not used. Each scene is a 3 minute swath; a day/night pair or a dated series is one scene per layer, named lst@YYYYMMDD. LST is skin temperature, not air temperature, and is retrieved under clear sky only. Report the cloud fraction.
+
+## topic: tropomi
+Sentinel-5P TROPOMI L2 offline products via CDSE: cdse_sentinel5p_no2 (tropospheric NO2 column, alias no2, mol/m2), cdse_sentinel5p_ch4 (alias ch4, bias-corrected mixing ratio, ppb) and cdse_sentinel5p_co (alias co, total column, mol/m2). Needs CDSE_USERNAME and CDSE_PASSWORD. The CDSE catalog has no cloud filter and one ~100-650 MB NetCDF per orbit (global bbox), so pass a date range and limit. The offline archive lags real time by weeks.
+get_satellite_data(data_type="atmosphere", sources=["cdse_sentinel5p_no2"], assets=["no2"], download=true) fetches the whole orbit file; prepare_stack(scenes="last_pull", bands=["no2"], bbox=[w,s,e,n]) grids its PRODUCT/latitude+longitude pixels (5.5 x 3.5 km for NO2, ~7 km for CH4 and CO) onto a UTM grid: nearest within one source pixel for fine cells, else the mean of the pixels in the cell. Use a resolution of about 5000-7000 m; finer grids only repeat pixels. One scene is one orbit: scenes on different dates become layers no2@YYYYMMDD; several orbits on one date need merge="mosaic".
+The layer unit is mol/m2 (ch4: ppb); typical tropospheric NO2 is 1e-5 to 2e-4 mol/m2, polluted cities above 1e-4. qa_value is read from the same file: values at or below 0.75 become the lowqual QA plane (low retrieval quality, not only cloud; never burned into the data) and default masks (mask="clear") exclude them. 0.75 is NO2's own advice; for CH4 and CO it is a harness cutoff, not a per-product recommendation, and it can drop many cells (a live CO run lost 56%). On a target coarser than 1.5 source pixels a cell is flagged if any pixel in it is. Use mask=none to see unfiltered values. Do not average over a month without masking.
+For umol/m2 use band_math(expression="no2@20240601 * 1e6", unit="umol/m2", name=...). A bare layer name keeps mol/m2. Differences between dates stay in mol/m2.
+
+## topic: fire
+FIRMS hotspots (firms_viirs, firms_viirs_noaa20, firms_viirs_noaa21, firms_modis, firms_landsat) stay search-only for get_satellite_data (needs FIRMS_MAP_KEY). rasterize_detections(stack=ID, source="firms_viirs", value="count"|"frp") searches the stack's AOI and dates (override with start_date/end_date) and bins the points onto that stack's grid into a new stack: layer fire_count (unit count, detections per cell) or fire_frp (unit MW, summed FRP per cell). Cells with no detection are 0, not NaN; detections outside the grid are dropped and reported.
+Then area_table(stack=NEW, layer="fire_count", stat="sum") gives totals and render_map(stack=NEW, layers=["fire_count"]) draws it; add mask_with=[ID] to restrict to the clear pixels of the source stack. VIIRS rows are 375 m, MODIS 1 km: on a coarser grid several detections share a cell, so read counts as detections, not burned area. Use the stack's own dates for burn-scar work, or pass a window around the fire. NRT data covers recent months only (firms_viirs_noaa21 reaches back to 2024-01); an older window returns zero detections, not an error.

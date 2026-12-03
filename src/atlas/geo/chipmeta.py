@@ -43,6 +43,13 @@ class BandInfo(_Model):
     wavelength_um: float | None = None
     gsd_m: float | None = None
     source_band: str | None = None
+    unit: str | None = None
+    var_path: str | None = None
+    geoloc_key: str | None = None
+    geoloc_vars: list[str] | None = None
+    role: str | None = None
+    qa_var: str | None = None
+    qa_var_preset: str | None = None
 
 
 class FileInfo(_Model):
@@ -174,6 +181,9 @@ class QaRule(TypedDict):
 
 
 QA_PRESETS: dict[str, dict[str, QaRule]] = {
+    # TROPOMI qa_value as percent words 0-100. A harness cutoff shared by NO2, CH4 and CO
+    # (keep > 75; NO2's own advice): low quality is its own semantic, not cloud.
+    "s5p-qa-value": {"lowqual": {"kind": "codes", "values": tuple(range(0, 76))}},
     "s2-scl": {
         "nodata": {"kind": "codes", "values": (0,)},
         "saturated": {"kind": "codes", "values": (1,)},
@@ -203,6 +213,12 @@ QA_PRESETS: dict[str, dict[str, QaRule]] = {
         "cloud_shadow": {"kind": "bits", "values": (3,)},
         "snow": {"kind": "bits", "values": (4,)},
         "water": {"kind": "bits", "values": (5,)},
+    },
+    "slstr-lst-confidence": {
+        "nodata": {"kind": "bits", "values": (5,)},
+        "water": {"kind": "bits", "values": (1,)},
+        "snow": {"kind": "bits", "values": (13,)},
+        "cloud": {"kind": "bits", "values": (14,)},
     },
 }
 

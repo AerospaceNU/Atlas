@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 
 from atlas.geo._lazy import check_cancel, require_rasterio
 from atlas.geo.chipmeta import ChipMeta, read_chip_meta
-from atlas.geo.errors import GeoError, MissingExtraError, fix
+from atlas.geo.errors import GeoError, MissingExtraError, NoOverlapError, fix
 from atlas.geo.grid import Bounds, Grid, lonlat_bounds_to_crs
 
 __all__ = ["MAX_WINDOW_PIXELS", "RasterBlock", "read_raster"]
@@ -54,9 +54,11 @@ def _fmt_bounds(b: tuple[float, float, float, float]) -> str:
     return ",".join(f"{v:.6g}" for v in b)
 
 
-def _no_overlap(path: Path, file_bounds: tuple[float, float, float, float] | None) -> GeoError:
+def _no_overlap(
+    path: Path, file_bounds: tuple[float, float, float, float] | None
+) -> NoOverlapError:
     where = f" (file bounds {_fmt_bounds(file_bounds)})" if file_bounds else ""
-    return GeoError(
+    return NoOverlapError(
         fix(
             f"AOI does not overlap {path.name}{where}.",
             "check bbox order (west,south,east,north)",

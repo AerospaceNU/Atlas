@@ -19,7 +19,7 @@ import re
 import shutil
 import uuid
 from collections.abc import Callable, Coroutine, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -31,7 +31,7 @@ from numpy.typing import NDArray
 from atlas.geo import paths, provenance
 from atlas.geo._lazy import check_cancel, require_rasterio
 from atlas.geo.chipmeta import ChipMeta, read_chip_meta, sidecar_path
-from atlas.geo.errors import GeoError, MissingExtraError, StackError, fix
+from atlas.geo.errors import GeoError, MissingExtraError, NoOverlapError, StackError, fix
 from atlas.geo.grid import (
     Grid,
     crs_to_lonlat,
@@ -89,6 +89,7 @@ class Source:
     datetime: str | None
     categorical: bool
     spec: dict[str, Any] | None = None
+    geoloc: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -333,6 +334,74 @@ def _user_source(spec: Mapping[str, Any], store: LocalArtifactStore) -> Source:
     )
 
 
+def _is_swath(src: Source) -> bool:
+    """True for a NetCDF variable located by separate 2D latitude/longitude arrays."""
+    return src.chip is not None and src.chip.band.var_path is not None
+
+
+def _with_geolocation(found: Sequence[Source], store: LocalArtifactStore) -> list[Source]:
+    """Attach each swath source's geolocation file; geolocation sidecars are not layers."""
+    if not any(s.chip is not None and s.chip.band.geoloc_key for s in found):
+        return list(found)
+    index = _chip_index(store)
+    out: list[Source] = []
+    for src in found:
+        chip = src.chip
+        if chip is not None and chip.band.role == "geolocation":
+            continue
+        if chip is None or not chip.band.geoloc_key:
+            out.append(src)
+            continue
+        sibling = next(
+            (
+                s.path
+                for s in index
+                if s.chip is not None
+                and s.chip.scene_id == chip.scene_id
+                and s.chip.asset_key == chip.band.geoloc_key
+            ),
+            None,
+        )
+        if sibling is None:
+            raise StackError(
+                fix(
+                    f"{src.path.name} needs the scene's {chip.band.geoloc_key} geolocation file.",
+                    f"get_satellite_data(..., assets=[..., '{chip.band.geoloc_key}'], "
+                    "download=true)",
+                )
+            )
+        out.append(replace(src, geoloc=sibling))
+    return out
+
+
+def _with_embedded_qa(found: Sequence[Source]) -> list[Source]:
+    """Add the quality variable that shares a file with its data (TROPOMI ``qa_value``).
+
+    The extra source reads the same file as the data source, under the name ``qa``, and is
+    decoded through its QA preset like any other quality band.
+    """
+    out: list[Source] = []
+    for src in found:
+        out.append(src)
+        chip = src.chip
+        if chip is None or not chip.band.qa_var or not chip.band.qa_var_preset:
+            continue
+        band = chip.band.model_copy(
+            update={
+                "var_path": chip.band.qa_var,
+                "source_band": chip.band.qa_var,
+                "unit": None,
+                "qa_var": None,
+                "qa_var_preset": None,
+            }
+        )
+        qa_chip = chip.model_copy(
+            update={"alias": "qa", "band": band, "qa_preset": chip.band.qa_var_preset}
+        )
+        out.append(replace(src, chip=qa_chip, name="qa", band=chip.band.qa_var, categorical=True))
+    return out
+
+
 def discover(
     refs: Sequence[str],
     store: LocalArtifactStore,
@@ -358,11 +427,11 @@ def discover(
             found.extend(_ref_chips(ref, store, index))
     found.extend(_user_source(spec, store) for spec in files or [])
     unique: dict[Path, Source] = {}
-    for src in found:
+    for src in _with_geolocation(found, store):
         unique.setdefault(src.path, src)
     if not unique:
         raise StackError(fix("nothing to prepare.", "scenes='last_pull' or files=[{path,...}]"))
-    return list(unique.values())
+    return _with_embedded_qa(list(unique.values()))
 
 
 # --------------------------------------------------------------------------- source geometry
@@ -439,7 +508,39 @@ def _chip_grid(src: Source) -> Grid:
     return Grid(f"EPSG:{r.epsg}", (t[0], t[1], t[2], t[3], t[4], t[5]), r.width, r.height)
 
 
+def _swath_geoloc(src: Source) -> tuple[Any, Any]:
+    from atlas.geo import swath
+
+    chip = src.chip
+    assert chip is not None
+    if src.geoloc is None:
+        raise StackError(
+            fix(f"{src.path.name} has no geolocation file.", "pull the geodetic asset too")
+        )
+    geo = read_chip_meta(src.geoloc)
+    names = geo.band.geoloc_vars if geo is not None else None
+    if not names or len(names) != 2:
+        raise StackError(
+            fix(f"sidecar of {src.geoloc.name} lacks latitude/longitude names.", "re-pull it")
+        )
+    return swath.read_geolocation(src.geoloc, names[0], names[1])
+
+
+def _swath_gsd(src: Source) -> float:
+    gsd = src.chip.band.gsd_m if src.chip is not None else None
+    return float(gsd) if gsd else 1000.0
+
+
+def _swath_grid(src: Source) -> Grid:
+    from atlas.geo import swath
+
+    lat, lon = _swath_geoloc(src)
+    return swath.nominal_grid(lat, lon, _swath_gsd(src))
+
+
 def _source_grid(src: Source) -> Grid:
+    if _is_swath(src):
+        return _swath_grid(src)
     return _chip_grid(src) if src.chip is not None else _probe_user(src.path)
 
 
@@ -669,7 +770,11 @@ def _group(srcs: Sequence[Source], order: Sequence[str]) -> list[_Layer]:
 
 
 def _unit_kind(src: Source, sar_db: bool) -> tuple[str, str]:
-    unit = str(src.spec.get("unit") or "") if src.spec is not None else ""
+    from atlas.geo import units
+
+    unit = units.normalize(str(src.spec.get("unit") or "")) if src.spec is not None else ""
+    if src.chip is not None and src.chip.band.unit and not src.categorical:
+        return units.normalize(src.chip.band.unit), "continuous"
     if src.categorical:
         return "", "categorical"
     if src.name in _SAR or unit.lower() in ("db", "power", "linear"):
@@ -753,6 +858,8 @@ def _read_tile(src: Source, ctx: _Ctx, *, qa: bool = False) -> tuple[Any, Any, A
     from atlas.geo import calibrate, io, warp
     from atlas.geo import sar as sar_mod
 
+    if _is_swath(src):
+        return _read_swath_tile(src, ctx, qa=qa)
     grid = ctx.grids[src.path]
     bounds, bounds_crs = _read_bounds(grid, ctx.target)
     block = io.read_raster(src.path, bounds=bounds, bounds_crs=bounds_crs)
@@ -770,6 +877,134 @@ def _read_tile(src: Source, ctx: _Ctx, *, qa: bool = False) -> tuple[Any, Any, A
             arr = sar_mod.despeckle(arr, ctx.despeckle)  # type: ignore[arg-type]
     out, info = warp.resample_to(arr, block.grid, ctx.target, categorical=src.categorical or qa)
     return out, info, cal, block
+
+
+@dataclass(frozen=True)
+class _SwathBlock:
+    """Stand-in for a raster block: the nominal footprint grid and a data shape."""
+
+    data: NDArray[np.float32]
+    grid: Grid
+    nodata: float | None = None
+
+
+# Preset semantics that atlas.stack/1 readers of older versions do not know are stored under
+# the nearest one they accept ("cloud", so default masks still drop them); the plane NAME keeps
+# the real meaning (``lowqual``).
+_STACK_SEMANTIC = {"lowqual": "cloud"}
+
+
+def _qa_words(preset: str) -> tuple[list[tuple[Any, int]], int] | None:
+    """Return ``([(rule, flagged_word), ...], clear_word)`` for a cell-aggregatable preset.
+
+    One-class presets of either kind qualify; multi-class presets qualify when every class
+    is a bit rule (the words OR together). Anything else returns None (nearest gridding).
+    """
+    from atlas.geo.chipmeta import QA_PRESETS
+
+    rules = list(QA_PRESETS.get(preset, {}).values())
+    if not rules:
+        return None
+    if len(rules) == 1:
+        rule = rules[0]
+        values = [int(v) for v in rule["values"]]
+        if rule["kind"] == "bits":
+            return [(rule, 1 << min(values))], 0
+        return [(rule, min(values))], max(values) + 1
+    if any(r["kind"] != "bits" for r in rules):
+        return None
+    return [(r, 1 << min(int(v) for v in r["values"])) for r in rules], 0
+
+
+def _swath_qa_mean(
+    var: Any,
+    lat: Any,
+    lon: Any,
+    src: Source,
+    ctx: _Ctx,
+    words: tuple[list[tuple[Any, int]], int],
+) -> tuple[Any, Any]:
+    """Grid QA words onto a coarse cell: each class is flagged when ANY source pixel is.
+
+    The data is a cell mean, so a cell mixing flagged and clear pixels holds contaminated
+    values; the QA plane must say so instead of reading one nearest pixel. Fill words are
+    treated as not flagged here (the data plane carries the NaN for them).
+    """
+    from atlas.geo import swath
+    from atlas.geo.chipmeta import apply_rule
+
+    rules, clear = words
+    raw = np.asarray(var.data, dtype=np.float64)
+    ok = np.isfinite(raw)
+    if var.fill is not None:
+        ok &= raw != var.fill
+    ints = np.where(ok, raw, 0).astype(np.uint32)
+    plane = np.zeros(ctx.target.shape, dtype=np.float32)
+    any_flag = np.zeros(ctx.target.shape, dtype=bool)
+    nan_cell = np.zeros(ctx.target.shape, dtype=bool)
+    covered = None
+    for rule, word in rules:
+        hit = apply_rule(rule, ints) & ok
+        values = np.where(ok, hit.astype(np.float64), np.nan)
+        frac, cov, _ = swath.to_grid(
+            values, lat, lon, ctx.target, gsd_m=_swath_gsd(src), method="mean"
+        )
+        flagged = np.nan_to_num(frac) > 0
+        plane += np.where(flagged, word, 0).astype(np.float32)
+        any_flag |= flagged
+        nan_cell |= ~np.isfinite(frac)
+        covered = cov if covered is None else (covered | cov)
+    assert covered is not None
+    plane = np.where(any_flag, plane, np.float32(clear)).astype(np.float32)
+    plane[nan_cell | ~covered] = np.nan
+    return plane, covered
+
+
+def _read_swath_tile(src: Source, ctx: _Ctx, *, qa: bool) -> tuple[Any, Any, Any, Any]:
+    """Read a NetCDF swath variable and grid it onto the target.
+
+    QA words stay intact on the nearest path; on cell-mean (coarse) targets a QA plane
+    (one-class, or multi-class of bit rules) is flagged where any contributing pixel is, matching the data binning.
+    """
+    from atlas.geo import calibrate, swath, warp
+
+    chip = src.chip
+    assert chip is not None and chip.band.var_path is not None
+    var = swath.read_variable(src.path, chip.band.var_path, decode=not qa)
+    lat, lon = _swath_geoloc(src)
+    words = _qa_words(str(chip.qa_preset)) if qa else None
+    coarse = swath.is_coarse(ctx.target, _swath_gsd(src))
+    if qa and coarse and words is not None:
+        plane, covered = _swath_qa_mean(var, lat, lon, src, ctx, words)
+        method = "mean"
+    else:
+        plane, covered, method = swath.to_grid(
+            var.data,
+            lat,
+            lon,
+            ctx.target,
+            gsd_m=_swath_gsd(src),
+            method="nearest" if qa else "auto",
+        )
+    if qa and method != "mean":
+        plane[(~covered) | ~np.isfinite(plane)] = np.nan
+        plane[plane == (var.fill if var.fill is not None else np.nan)] = np.nan
+    cal = calibrate.Calibration(
+        scale=var.scale,
+        offset=var.offset,
+        offset_applied=False,
+        nodata_in=var.fill,
+        dtype_in=var.dtype,
+        valid_range=None,
+        source="sidecar",
+    )
+    info = warp.ResampleInfo(
+        method=f"swath_{method}",
+        note="geolocated pixels placed on the grid; swath gaps stay NaN",
+        uncovered_fraction=float(1.0 - covered.mean()),
+    )
+    grid = ctx.grids[src.path]
+    return plane, info, cal, _SwathBlock(plane[np.newaxis], grid)
 
 
 def _calibration_meta(cal: Any) -> CalibrationMeta | None:
@@ -820,15 +1055,20 @@ def _read_layer_tiles(
         check_cancel(ctx.deadline)
         try:
             out, info, cal, block = _read_tile(tile, ctx)
-        except GeoError as exc:
-            if ctx.merge == "mosaic" and len(layer.tiles) > 1 and "does not overlap" in str(exc):
+        except NoOverlapError:
+            if ctx.merge == "mosaic" and len(layer.tiles) > 1:
                 continue
             raise
         planes.append(out)
         uncovered.append(info.uncovered_fraction)
         if len(layer.tiles) > 1:
-            ones = np.ones(block.data.shape[1:], dtype=np.float32)
-            hit = np.isfinite(warp.resample_to(ones, block.grid, ctx.target, categorical=True)[0])
+            if isinstance(block, _SwathBlock):  # already on the target grid; block.grid is not
+                hit = np.isfinite(out)
+            else:
+                ones = np.ones(block.data.shape[1:], dtype=np.float32)
+                hit = np.isfinite(
+                    warp.resample_to(ones, block.grid, ctx.target, categorical=True)[0]
+                )
             covered = hit if covered is None else covered | hit
         if first is None:
             first = (info, cal, block)
@@ -856,6 +1096,8 @@ def _build_layer(
         processing.append(f"mosaic of {len(planes)} tiles")
     if cal is not None and cal.offset_applied:
         processing.append("offset already applied upstream (sidecar offset=0)")
+    from atlas.geo import units
+
     unit, kind = _unit_kind(src, ctx.sar_db)
     if src.name in _SAR:
         if ctx.despeckle != "none":
@@ -867,9 +1109,9 @@ def _build_layer(
     if info.method != "none":
         processing.append(f"resampled {info.method}" + (f": {info.note}" if info.note else ""))
     if abs(block.grid.xres - ctx.target.xres) > 1e-9:
-        unit = "deg" if _is_geographic(block.grid.epsg) else "m"
+        res_unit = "deg" if _is_geographic(block.grid.epsg) else "m"
         report.resampling_notes.append(
-            f"{layer.base} {block.grid.xres:g} {unit}->{ctx.target.xres:g} m {info.method}"
+            f"{layer.base} {block.grid.xres:g} {res_unit}->{ctx.target.xres:g} m {info.method}"
         )
     if gap > 1e-4:
         report.warnings.append(
@@ -881,6 +1123,7 @@ def _build_layer(
         kind=kind,
         band=src.band,
         unit=unit,
+        **units.layer_fields(unit),
         datetime=src.datetime,
         sensor=chip.source if chip else None,
         wavelength_um=chip.band.wavelength_um if chip else None,
@@ -982,17 +1225,28 @@ def _qa_for_date(
     out: _QaOut,
     report: PrepareReport,
 ) -> None:
-    raws = [_read_tile(t, ctx, qa=True)[0] for t in tiles]
+    raws = []
+    for tile in tiles:
+        try:
+            raws.append(_read_tile(tile, ctx, qa=True)[0])
+        except NoOverlapError:
+            # Mosaic: an orbit or tile that misses the AOI is skipped, as for the data layers.
+            if ctx.merge == "mosaic" and len(tiles) > 1:
+                continue
+            raise
+    if not raws:
+        raise StackError(fix("no QA tile overlaps the grid.", "bbox=[...] inside the pulled area"))
     raw = raws[0] if len(raws) == 1 else _composite(raws)
     del raws
     preset = str(tiles[0].chip.qa_preset) if tiles[0].chip is not None else ""
     acc = _decode_strips(raw, preset, ctx, scratch, aoi_mask, len(out.files))
     total = int(aoi_mask.sum()) if aoi_mask is not None else raw.size
-    for semantic, plane in acc.items():
+    for flagged, plane in acc.items():
+        semantic = _STACK_SEMANTIC.get(flagged, flagged)
         if semantic not in CLEAR_EXCLUDE and not plane.seen:
             plane.path.unlink(missing_ok=True)
             continue
-        name = f"{semantic}@{date}" if multi and date else semantic
+        name = f"{flagged}@{date}" if multi and date else flagged
         fraction = plane.hits / total if total else 0.0
         target = scratch / f"qa-{len(out.files):03d}.npy"
         if plane.path != target:
@@ -1080,7 +1334,14 @@ def _file_key(src: Source) -> dict[str, Any]:
     stat = src.path.stat()
     if src.chip is not None:
         digest = hashlib.sha256(sidecar_path(src.path).read_bytes()).hexdigest()
-        return {"chip": src.path.name, "size": stat.st_size, "sidecar_sha256": digest}
+        key: dict[str, Any] = {
+            "chip": src.path.name,
+            "size": stat.st_size,
+            "sidecar_sha256": digest,
+        }
+        if src.geoloc is not None:
+            key["geoloc_size"] = src.geoloc.stat().st_size
+        return key
     return {
         "file": str(src.path),
         "size": stat.st_size,

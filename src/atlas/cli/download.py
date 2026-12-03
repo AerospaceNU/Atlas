@@ -37,7 +37,13 @@ from atlas.data.cog import (
     model_bounds,
     open_cog,
 )
-from atlas.data.profiles import AssetNotFound, calibration_for, epsg_hint, resolve_asset
+from atlas.data.profiles import (
+    AssetNotFound,
+    BandProfile,
+    calibration_for,
+    epsg_hint,
+    resolve_asset,
+)
 from atlas.geo.chipmeta import (
     BandInfo,
     Calibration,
@@ -675,6 +681,7 @@ async def download_assets(
         key: str | None = None
         alias: str | None = None
         windowed_flag: bool | None = None
+        swath_band: BandProfile | None = None
         notes: list[str] = []
 
         def make(status: str, **fields: Any) -> DownloadOutcome:
@@ -695,6 +702,7 @@ async def download_assets(
                     await record(make("no_asset", error=str(exc)))
                     return
                 key, asset, alias = resolved.key, resolved.asset, resolved.alias
+                swath_band = resolved.band
                 if is_browse_asset(key, asset):
                     raise BrowseAssetError(
                         f"{key!r} is a preview/thumbnail and cannot be downloaded"
@@ -837,6 +845,12 @@ async def download_assets(
                             partial = None
                         break
                     bytes_fetched = written
+                    if sidecars and path is not None and _is_swath_band(swath_band):
+                        failure = _write_swath_sidecar(
+                            path, scene, key, alias, swath_band, written, bbox, ring
+                        )
+                        if failure is not None:
+                            notes.append(failure)
                     if window:
                         windowed_flag = False
                         notes.append(f"whole file ({reason})")
@@ -1265,6 +1279,85 @@ def _write_sidecar(
     _unlink_file(sidecar_path(chip))
     try:
         write_chip_meta(chip, _chip_meta(scene, key, alias, read, size, bbox, ring))
+    except Exception as exc:
+        return f"sidecar not written: {describe_error(exc)}"
+    return None
+
+
+def _is_swath_band(band: BandProfile | None) -> bool:
+    """True for a NetCDF swath variable or its geolocation file."""
+    return band is not None and (band.var_path is not None or band.kind == "geolocation")
+
+
+def _swath_chip_meta(
+    scene: Scene,
+    key: str,
+    alias: str | None,
+    band: BandProfile,
+    size: int,
+    bbox: BBox | None,
+    ring: list[list[float]] | None,
+) -> ChipMeta:
+    """Sidecar for a whole NetCDF file: no raster grid, the variable and its geolocation."""
+    rule = calibration_for(scene, key)
+    calibration = Calibration()
+    if rule is not None:
+        calibration = Calibration(
+            scale=rule.scale,
+            offset=rule.offset,
+            nodata_in=rule.nodata_in,
+            dtype_in=rule.dtype_in,
+            source=rule.source,
+        )
+    geoloc_key = None
+    if band.geoloc_alias is not None:
+        geoloc_key = resolve_asset(scene, band.geoloc_alias).key
+    elif band.geoloc_vars is not None and band.kind != "geolocation":
+        geoloc_key = key  # geolocation sits in the data file itself (TROPOMI PRODUCT group)
+    aoi = None
+    if bbox is not None:
+        aoi = {"bbox": [bbox.west, bbox.south, bbox.east, bbox.north], "polygon": ring}
+    return ChipMeta(
+        scene_id=scene.id,
+        source=scene.source,
+        collection=scene.collection,
+        platform=scene.platform,
+        datetime=scene.datetime.isoformat(),
+        asset_key=key,
+        alias=alias,
+        band=BandInfo(
+            gsd_m=scene.assets[key].spatial_resolution or band.gsd_m,
+            source_band=band.source_band,
+            unit=band.unit,
+            var_path=band.var_path,
+            geoloc_key=geoloc_key,
+            geoloc_vars=list(band.geoloc_vars) if band.geoloc_vars else None,
+            qa_var=band.qa_var,
+            qa_var_preset=band.qa_var_preset,
+            role="geolocation" if band.kind == "geolocation" else None,
+        ),
+        file=FileInfo(bytes=size, windowed=False, bytes_fetched=size),
+        calibration=calibration,
+        qa_preset=band.qa_preset,
+        aoi=aoi,
+    )
+
+
+def _write_swath_sidecar(
+    path: Path,
+    scene: Scene,
+    key: str,
+    alias: str | None,
+    band: BandProfile | None,
+    size: int,
+    bbox: BBox | None,
+    ring: list[list[float]] | None,
+) -> str | None:
+    """Write the sidecar of a whole swath file; return a note on failure, never raise."""
+    if band is None:
+        return None
+    try:
+        write_chip_meta(path, _swath_chip_meta(scene, key, alias, band, size, bbox, ring))
     except Exception as exc:
         return f"sidecar not written: {describe_error(exc)}"
     return None

@@ -309,6 +309,10 @@ def _stretch(values: NDArray[np.float64], spec: str) -> tuple[float, float, str 
         lo, hi = float(values.min()), float(values.max())
     else:
         lo, hi = (float(v) for v in np.nanpercentile(values, [2, 98]))
+    if hi <= lo and key == "p2-98" and float(values.max()) > float(values.min()):
+        # A sparse layer (fire counts, detections: mostly one value) has equal percentiles;
+        # stretch to its full range so the few non-background cells show.
+        return float(values.min()), float(values.max()), "sparse layer: stretched min..max"
     if hi <= lo:
         eps = max(abs(hi) * 1e-6, 1e-6)
         return hi - eps, hi, "constant layer: stretch is degenerate"
@@ -706,10 +710,14 @@ def _make_plan(srcs: list[_Src], names: list[str], stretch: str, colormap: str |
     src = srcs[0]
     if len(names) == 3:
         return _rgb_plan(src, stretch)
-    cmap = colormap or ("categorical" if src.metas[0].kind == "categorical" else "sequential")
+    meta = src.metas[0]
+    hint = meta.display.colormap if meta.display else None
+    cmap = colormap or hint or ("categorical" if meta.kind == "categorical" else "sequential")
     if cmap == "categorical":
         return _cat_plan(src)
-    return _cont_plan(srcs, stretch, cmap, names[0])
+    from atlas.geo import units
+
+    return _cont_plan(srcs, stretch, cmap, names[0] + units.label(meta.unit))
 
 
 def _panel(plan: _Plan, src: _Src, d: int) -> NDArray[np.uint8]:
@@ -759,6 +767,11 @@ def _choose_d(shape: tuple[int, int], budget_w: int, budget_h: int) -> int:
     return max(1, math.ceil(max(shape[1] / max(budget_w, 1), shape[0] / max(budget_h, 1))))
 
 
+def _upscale_factor(shape: tuple[int, int], budget_w: int, budget_h: int) -> int:
+    """Integer nearest-neighbour factor that fills the budget; 1 unless the map is small."""
+    return max(1, min(budget_w // max(shape[1], 1), budget_h // max(shape[0], 1), 32))
+
+
 def _finish(
     stack: Stack,
     plan: _Plan,
@@ -781,11 +794,15 @@ def _finish(
     cap_h = m.h + 2 * m.pad
     d = _choose_d(stack.grid.shape, (side - lw) // npanels, side - cap_h)
     panels = panels_fn(d)
+    up = _upscale_factor(panels[0].shape[:2], (side - lw) // npanels, side - cap_h) if d == 1 else 1
+    if up > 1:  # coarse grids (TROPOMI) are a few dozen pixels wide: blow them up
+        panels = [np.repeat(np.repeat(p, up, axis=0), up, axis=1) for p in panels]
     date_part = plan.stretch_line
     caption = f"{stack.id} | {plan.layer_label}{caption_extra} | {date_part}"
     canvas, bar_m = _compose(
-        panels, leg, m, caption=caption, xres=stack.grid.xres, d=d, scale_bar=scale_bar, side=side
-    )
+        panels, leg, m, caption=caption, xres=stack.grid.xres / up, d=d, scale_bar=scale_bar,
+        side=side,
+    )  # fmt: skip
     if max(canvas.size) > side:
         factor = side / max(canvas.size)
         canvas = canvas.resize(
@@ -799,7 +816,7 @@ def _finish(
         / f"{_tag(stack.id)}-{_tag(plan.layer_label)}-{_h6(identity)}.png"
     )
     sidecar = out.with_suffix(".json")
-    scale = stack.grid.xres * d * shrink
+    scale = stack.grid.xres * d * shrink / up
     size = Image.open(io.BytesIO(data)).size
     frac = _full_valid_fraction(plan.sources[0].valid)
     warnings = list(plan.warnings)
@@ -809,6 +826,7 @@ def _finish(
     head.append(
         f"{plan.layer_label} of {stack.id}: shown {size[0]}x{size[1]} px, "
         f"{sig4(scale)} m/px (1 in {d * shrink} pixels)"
+        + (f", cells enlarged {up}x" if up > 1 else "")
     )
     head.append(plan.stretch_line)
     if plan.legend.rows and plan.kind != "rgb":

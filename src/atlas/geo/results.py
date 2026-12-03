@@ -288,6 +288,7 @@ def text_grid(
         ``rows`` lines of ``cols`` characters plus one legend/ramp line.
     """
     a = _sample(arr)
+    rows, cols = max(1, min(rows, a.shape[0])), max(1, min(cols, a.shape[1]))
     rs, cs = _block_slices(a.shape[0], rows), _block_slices(a.shape[1], cols)
     finite = np.isfinite(a)
     if classes is not None:

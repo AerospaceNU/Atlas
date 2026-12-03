@@ -1,7 +1,10 @@
 # Satellite analysis
 
 Reference for the typed satellite tools, the stack format, model plugins and the
-script path. The agent's own short version is `atlas geo guide TOPIC`.
+script path. The agent's own short version is `atlas geo guide TOPIC` (the
+`satellite_guide` tool serves the same text). Topics: `workflow`, `stack`, `masks`,
+`areas`, `models`, `render`, `recipes`, `scripts`, `limits`, and per source `lst`,
+`tropomi`, `fire`.
 
 Needs `uv sync --extra geo --extra onnx` for reprojection, geographic inputs
 and learned models. Rule-based paths run without them.
@@ -29,8 +32,54 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   unless `overwrite=true`, which needs approval.
 - **Units.** Reflectance 0-1, backscatter dB, metres, K, class codes. NaN is no
   data. Layers are lowercase common names; several dates use `red@YYYYMMDD`.
+  Each layer's `unit` is the contract (canonical spellings in `atlas.geo.units`:
+  `K`, `degC`, `mol/m2`, `m3/m3`, `MW`, `dB`, `count`). Optional per-layer
+  fields `quantity`, `valid_range` (recorded plausibility span; not enforced, never clipped) and
+  `display.colormap` are added for known units; a stack without them means
+  reflectance/dB exactly as before and still opens (schema stays
+  `atlas.stack/1`). `band_math` carries the unit only for a bare layer name; an
+  expression with operators needs `unit=` (a warning says so). `time_series`,
+  `render_map` legends and GeoTIFF band units show the unit; nothing clips
+  non-reflectance layers to 0-1.
+- **Swath products (NetCDF).** Sentinel-3 SLSTR land surface temperature
+  (`cdse_sentinel3_slstr_lst`) is not a raster: `LST_in`, `flags_in` and
+  `geodetic_in` (assets whose files are NetCDF) are separate files whose pixels are located by 2D latitude and
+  longitude. `get_satellite_data(assets=["lst"])` downloads all three whole and writes
+  a sidecar for each (the variable name, unit and the geodetic file to use);
+  `prepare_stack` reads them through rasterio's GDAL NetCDF driver (no extra
+  dependency) and `atlas.geo.swath` places the pixels on the target UTM grid (nearest
+  pixel within one source pixel, or the cell mean when the cell is at least 1.5 source
+  pixels; the QA planes are cell-aggregated the same way, flagged when any pixel in the cell is). The layer is `lst` in `K`; `flags_in` `confidence_in` becomes QA planes
+  (`cloud` from bit 14 `summary_cloud`, `nodata` from bit 5 `unfilled`), never burned
+  into the data. Use `band_math(expression="lst - 273.15", unit="degC")` for Celsius.
+  Orphan pixels are not used. The `lst` guide topic holds the call sequence.
+- **Sentinel-5P TROPOMI (NetCDF, one file per orbit).** `cdse_sentinel5p_no2`
+  (`no2`, tropospheric column, `mol/m2`), `cdse_sentinel5p_ch4` (`ch4`, bias-corrected
+  mixing ratio, `ppb`) and `cdse_sentinel5p_co` (`co`, total column, `mol/m2`) publish one
+  `Product` asset: a 100-650 MB NetCDF4 whose `PRODUCT` group holds the variable,
+  `latitude`, `longitude` and `qa_value`. The download is whole and its sidecar records
+  all four variable paths. The swath reader is the one above; geolocation is read from
+  the data file itself. `qa_value` (0-100) becomes the `lowqual` QA plane for values at or
+  below 75 (NO2's own advice; for CH4 and CO a harness cutoff, not a per-product
+  recommendation), never burned into the data.
+
+  On a coarse target (cells of 1.5 source pixels or more) a cell is flagged when any
+  contributing pixel is, matching the cell-mean data; finer targets use the nearest pixel.
+  The plane is named `lowqual` and stored with the existing `cloud` semantic, so older
+  atlas.stack/1 readers open it and default masks drop it. `lowqual` is not a semantic:
+  address low-quality planes by name or through the `cloud` semantic, and use
+  `mask="none"` to see unfiltered values. The catalog has no cloud filter and the offline
+  archive lags weeks behind real time. The `tropomi` guide topic holds the call sequence.
+- **FIRMS detections (points).** FIRMS stays search-only for `get_satellite_data`.
+  `rasterize_detections(stack=ID, source="firms_viirs", value="count"|"frp")` runs the area
+  search over the stack's AOI and dates (override with `start_date`/`end_date`) and bins the
+  points onto that stack's grid into a new same-grid stack: `fire_count` (kind `count`, unit
+  `count`) or `fire_frp` (kind `continuous`, unit `MW`, FRP summed per cell). Empty cells are 0,
+  points outside the grid are dropped and reported. `area_table` (`stat=sum`) and `render_map`
+  take the result unchanged. The `fire` guide topic holds the call sequence.
 - **Valid pixels.** `valid("clear")` is finite in the used layers and none of
-  nodata, saturated, cloud, cloud_shadow, cirrus, outside_aoi in this stack's
+  nodata, saturated, cloud (`lowqual` planes are stored as cloud), cloud_shadow, cirrus,
+  outside_aoi in this stack's
   planes or in `mask_with` stacks. Snow, water and adjacent stay valid.
 - **QA presets** by name: `s2-scl`, `landsat-qa-pixel`, `hls-fmask`.
   `dilate_px` grows cloud, shadow and cirrus. Planes are never burned into data.
@@ -48,6 +97,7 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
 | `change_detect` | difference, ratio, log_ratio_db, transitions | stack |
 | `area_table` | class or zonal hectares with valid denominators | table, csv |
 | `composite` | per-pixel temporal composite | stack |
+| `rasterize_detections` | FIRMS points binned onto a stack grid (count or FRP) | stack |
 | `time_series` | index series, trend, month_anomaly | table, chart |
 | `render_map` | PNG with legend, scale bar | figure |
 | `export_geotiff` | GeoTIFF, GeoJSON, CSV | export |

@@ -190,9 +190,24 @@ def _asset_rows(scene: Scene, names: Sequence[str]) -> list[tuple[str, str, floa
     return rows
 
 
+def _with_geolocation(scene: Scene, names: list[str]) -> list[str]:
+    """Add the geolocation file a NetCDF swath asset cannot be gridded without."""
+    wanted = {name.strip().casefold() for name in names}
+    for name in list(names):
+        try:
+            found = resolve_asset(scene, name)
+        except AssetNotFound:
+            continue
+        alias = found.band.geoloc_alias if found.band is not None else None
+        if alias is not None and alias not in wanted:
+            names.append(alias)
+            wanted.add(alias)
+    return names
+
+
 def _effective_assets(scene: Scene, assets: Sequence[str], include_qa: bool) -> list[str]:
     """Return the user's assets plus the profile quality layer when it is not already there."""
-    names = list(assets)
+    names = _with_geolocation(scene, list(assets))
     if not include_qa:
         return names
     wanted = {name.strip().casefold() for name in names}
