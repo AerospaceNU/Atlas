@@ -68,6 +68,13 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   `volumetric_fraction`), the 2D `latitude`/`longitude`, and `retrieval_qual_flag`, whose
   bit 0 (retrieval not recommended) becomes the `cloud` QA plane, never burned into the
   data. Needs `EARTHDATA_TOKEN`. The `smap` guide topic holds the call sequence.
+- **FIRMS detections (points).** FIRMS stays search-only for `get_satellite_data`.
+  `rasterize_detections(stack=ID, source="firms_viirs", value="count"|"frp")` runs the area
+  search over the stack's AOI and dates (override with `start_date`/`end_date`) and bins the
+  points onto that stack's grid into a new same-grid stack: `fire_count` (kind `count`, unit
+  `count`) or `fire_frp` (kind `continuous`, unit `MW`, FRP summed per cell). Empty cells are 0,
+  points outside the grid are dropped and reported. `area_table` (`stat=sum`) and `render_map`
+  take the result unchanged. The `fire` guide topic holds the call sequence.
 - **Valid pixels.** `valid("clear")` is finite in the used layers and none of
   nodata, saturated, cloud, cloud_shadow, cirrus, outside_aoi in this stack's
   planes or in `mask_with` stacks. Snow, water and adjacent stay valid.
@@ -87,6 +94,7 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
 | `change_detect` | difference, ratio, log_ratio_db, transitions | stack |
 | `area_table` | class or zonal hectares with valid denominators | table, csv |
 | `composite` | per-pixel temporal composite | stack |
+| `rasterize_detections` | FIRMS points binned onto a stack grid (count or FRP) | stack |
 | `time_series` | index series, trend, month_anomaly | table, chart |
 | `render_map` | PNG with legend, scale bar | figure |
 | `export_geotiff` | GeoTIFF, GeoJSON, CSV | export |
