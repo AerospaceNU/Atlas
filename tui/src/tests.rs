@@ -775,6 +775,34 @@ fn argument_summary_uses_polygon_envelope() {
 }
 
 #[test]
+fn argument_summary_bad_bbox_falls_back_to_polygon() {
+    let args: serde_json::Value = serde_json::from_str(
+        r#"{"sources":["sentinel2"],"bbox":"oops","polygon":[[-118.5,34.0],[-118.0,34.5]]}"#,
+    )
+    .unwrap();
+    let s = crate::app::argument_summary(Some(&args));
+    assert!(s.contains("-118.50,34.00,-118.00,34.50"), "{s}");
+}
+
+#[test]
+fn collapsed_label_keeps_wide_location_with_two_sources() {
+    let args: serde_json::Value = serde_json::from_str(
+        r#"{"sources":["sentinel2","landsat8"],"start_date":"2024-06-01","end_date":"2024-06-10","bbox":{"west":-122.5,"south":37.7,"east":-122.4,"north":37.8}}"#,
+    )
+    .unwrap();
+    let entry = crate::app::ToolEntry {
+        data: crate::protocol::StepPayload {
+            name: "get_satellite_data".into(),
+            arguments: Some(args),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let label = entry.collapsed_label();
+    assert!(label.contains("-122.50,37.70,-122.40,37.80"), "{label}");
+}
+
+#[test]
 fn bash_cancel_result_marks_row_cancelled() {
     let mut app = test_app();
     feed(

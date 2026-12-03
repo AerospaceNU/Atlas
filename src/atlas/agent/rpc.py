@@ -787,7 +787,11 @@ def _handle_list(session: AgentSession, emit: EmitFn, msg: ListMessage) -> None:
     if sessions_rows:
         payload["sessions"] = sessions_rows
     if kind == "artifacts" and scope == "project" and session.workspace is not None:
-        found = layout.list_analysis_files(session.workspace, limit=None)
+        from atlas.geo.paths import analysis_dir
+
+        found = layout.list_analysis_files(
+            session.workspace, limit=None, base=analysis_dir(session.agent.artifacts)
+        )
         payload["files"] = found[:40]
         payload["files_total"] = len(found)
     emit(payload)

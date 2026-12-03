@@ -134,24 +134,23 @@ fn location_text(map: &serde_json::Map<String, Value>) -> Option<String> {
     ) {
         return Some(format!("{lat:.2},{lon:.2}"));
     }
-    if map.get("bbox").is_none() {
-        return polygon_envelope(map.get("polygon")?);
-    }
-    let b = map.get("bbox")?;
-    let nums: Vec<f64> = if let Some(o) = b.as_object() {
-        ["west", "south", "east", "north"]
-            .iter()
-            .filter_map(|k| o.get(*k).and_then(Value::as_f64))
-            .collect()
-    } else {
-        b.as_array()?.iter().filter_map(Value::as_f64).collect()
-    };
-    (nums.len() == 4).then(|| {
-        nums.iter()
-            .map(|v| format!("{v:.2}"))
-            .collect::<Vec<_>>()
-            .join(",")
-    })
+    let from_bbox = map.get("bbox").and_then(|b| {
+        let nums: Vec<f64> = if let Some(o) = b.as_object() {
+            ["west", "south", "east", "north"]
+                .iter()
+                .filter_map(|k| o.get(*k).and_then(Value::as_f64))
+                .collect()
+        } else {
+            b.as_array()?.iter().filter_map(Value::as_f64).collect()
+        };
+        (nums.len() == 4).then(|| {
+            nums.iter()
+                .map(|v| format!("{v:.2}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+    });
+    from_bbox.or_else(|| polygon_envelope(map.get("polygon")?))
 }
 
 /// Envelope (`west,south,east,north`) of a `[[lon, lat], ...]` ring.
@@ -384,7 +383,7 @@ impl ToolEntry {
         } else {
             cleaned
         };
-        let summary = clip_chars(cleaned, 60);
+        let summary = clip_chars(cleaned, 84);
         if !summary.is_empty() {
             s.push(' ');
             s.push_str(&summary);

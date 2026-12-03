@@ -287,14 +287,17 @@ def list_entries(atlas_root: Path, kind: str) -> list[str]:
     return sorted(path.name for path in directory.iterdir()) if directory.is_dir() else []
 
 
-def list_analysis_files(workspace: Path, *, limit: int | None = 40) -> list[dict[str, object]]:
+def list_analysis_files(
+    workspace: Path, *, limit: int | None = 40, base: Path | None = None
+) -> list[dict[str, object]]:
     """List figures, tables and exports under ``<workspace>/.atlas/analysis``, newest first.
 
     Read-only; each row has an absolute ``path``, byte ``size`` and ``mtime`` (epoch seconds).
+    ``base`` overrides the analysis directory (callers holding a store pass ``analysis_dir(store)``).
     """
     from atlas.geo.paths import workspace_analysis_dir
 
-    base = workspace_analysis_dir(workspace)
+    base = base if base is not None else workspace_analysis_dir(workspace)
     rows: list[tuple[float, Path, int]] = []
     for sub in ("figures", "tables", "exports"):
         directory = base / sub
