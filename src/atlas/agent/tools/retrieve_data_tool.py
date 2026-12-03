@@ -33,7 +33,7 @@ from atlas.data.base import BBox, Polygon, PullRequest, Scene, SceneKind
 from atlas.data.profiles import AssetNotFound, list_aliases, resolve_asset
 from atlas.data.registry import SOURCES, sources
 
-SEARCH_CAP = 200  # scenes asked of each source when a select mode picks among them
+SEARCH_CAP = 200  # scenes asked of each source; the reply keeps `limit` or what select picks
 MAX_WINDOW_PIXELS = 36_000_000  # memory guard for one decoded window, not a download limit
 CHUNK_SCENES = 8  # scenes per download_assets call, so cancel and the clock are checked between
 WALL_CLOCK_S = 600.0  # cap for one download call of the tool
@@ -390,7 +390,7 @@ class GetDataTool(Tool):
             for name in names:
                 if _is_search_only(name):
                     raise ValueError(f"{name} is search-only here: use `atlas data`")
-        pull_request = request.pull_request(limit=SEARCH_CAP if request.select else request.limit)
+        pull_request = request.pull_request(limit=SEARCH_CAP)
         return asyncio.run(self._pull(request, pull_request, names, store))
 
     def _source_names(self, request: GetDataToolInput) -> list[str]:
@@ -425,7 +425,7 @@ class GetDataTool(Tool):
         out: list[SourceScenes] = []
         total = 0
         for src in catalog.sources:
-            scenes = list(src.scenes)
+            scenes = list(src.scenes) if request.select else src.scenes[: request.limit]
             if src.error is None and request.select and len(scenes) >= SEARCH_CAP:
                 warnings.append(
                     f"{src.source}: search returned {SEARCH_CAP} (cap); narrow the dates"

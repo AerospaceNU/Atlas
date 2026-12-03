@@ -80,7 +80,6 @@ def test_search_once_then_find_the_clearest_without_searching_again(
             **WEEK,
             "bbox": AOI.model_dump(),
             "sources": ["sentinel2"],
-            "limit": 5,  # above the 3 scenes found, so the search saw everything
         },
         store,
     )
@@ -188,15 +187,21 @@ def test_the_system_prompt_requires_scene_citations() -> None:
     assert "find_scenes before searching a catalog again" in prompt
 
 
-def test_a_search_capped_by_its_limit_cannot_vouch_for_gaps(
+def test_the_reply_limit_does_not_cap_what_the_search_vouches_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scenes = [_scene("a", 2, 5.0), _scene("b", 4, 5.0), _scene("c", 6, 5.0)]
     monkeypatch.setattr(f"{MODULE}.sources", lambda *_: {"sentinel2": FakePullClient(scenes)})
     store = LocalArtifactStore(tmp_path)
-    GetDataTool().run(  # the default limit is 3, and all 3 came back
-        {"data_type": "optical", **WEEK, "bbox": AOI.model_dump(), "sources": ["sentinel2"]},
+    GetDataTool().run(
+        {
+            "data_type": "optical",
+            **WEEK,
+            "bbox": AOI.model_dump(),
+            "sources": ["sentinel2"],
+            "limit": 1,
+        },
         store,
     )
     [group] = _find(store)["groups"]
-    assert (group["coverage"], group["partial_sources"]) == ("partial", ["sentinel2"])
+    assert (group["matched"], group["coverage"]) == (3, "searched")

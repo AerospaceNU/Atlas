@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from atlas.agent.artifacts import LocalArtifactStore
 from atlas.agent.contracts import default_registry
 from atlas.agent.layout import project_data_dir
-from atlas.agent.tools.retrieve_data_tool import GetDataTool, GetDataToolInput
+from atlas.agent.tools.retrieve_data_tool import SEARCH_CAP, GetDataTool, GetDataToolInput
 from atlas.archive import Availability, LookupStatus, SceneIndex, make_index_id
 from atlas.cli.download import DownloadOutcome, DownloadReport
 from atlas.data.base import (
@@ -353,7 +353,24 @@ def test_search_sends_the_dates_box_and_limits(
     )
     assert sent.bbox == AOI
     assert sent.max_cloud_cover == 20
-    assert sent.limit == 5
+    assert sent.limit == SEARCH_CAP
+
+
+def test_search_replies_with_limit_scenes_and_indexes_them_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenes = [_scene(id=f"s{day}", collection="sentinel-2-l2a") for day in range(5)]
+    _use_clients(monkeypatch, {"sentinel2": FakePullClient(scenes)})
+    _no_download(monkeypatch)
+
+    result = GetDataTool().run(
+        {"data_type": "optical", **WINDOW, **BOSTON, "sources": ["sentinel2"], "limit": 2},
+        LocalArtifactStore(tmp_path),
+    )
+
+    listed = result.text.split("\nscenes:\n")[1]
+    assert "s0" in listed and "s1" in listed and "s2" not in listed
+    assert "5 new, 0 refreshed" in result.text
 
 
 def test_search_only_lists_a_failed_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
