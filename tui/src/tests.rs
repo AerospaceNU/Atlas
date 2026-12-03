@@ -596,3 +596,32 @@ fn tps_updates_live_stays_sticky_during_tools_and_fits_narrow_status() {
     );
     assert_eq!(app.displayed_tps().0, None);
 }
+
+#[cfg(unix)]
+#[test]
+fn cancelled_and_failed_tool_rows_say_why_and_cancel_notices_collapse() {
+    let (mut child, rx) = pipe_child();
+    let mut app = test_app();
+    feed(
+        &mut app,
+        r#"{"type":"step","call_id":"f1","name":"read_file","summary":"read_file: a.txt","ok":false,"duration_ms":10,"error":"no such file\nFix: check path","error_kind":"error"}"#,
+    );
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"c1","name":"get_satellite_data","summary":"get_satellite_data: sentinel2"}"#,
+    );
+    app.status = Status::Waiting;
+    app.set_activity(Some(Activity::ToolExecuting("get_satellite_data".into())));
+    assert!(!key(&mut app, &mut child, K::Esc, Mod::NONE));
+    rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(!key(&mut app, &mut child, K::Esc, Mod::NONE));
+    feed(
+        &mut app,
+        r#"{"type":"done","response":"","cancelled":true,"status":{}}"#,
+    );
+    let text = text_of(&render(&mut app, 120, 24).0);
+    assert!(text.contains("failed: no such file"), "{text}");
+    assert!(text.contains("⊘ ") && text.contains("cancelled"), "{text}");
+    assert_eq!(text.matches("turn cancelled").count(), 1, "{text}");
+    assert!(!text.contains("Still stopping") && !text.contains("cancel requested"));
+}

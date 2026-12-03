@@ -125,6 +125,19 @@ pub fn clean_tool_summary<'a>(tool: &str, raw_summary: &'a str) -> (&'a str, boo
     (stripped, false)
 }
 
+/// True for the transient notices the Esc cancel flow pushes.
+pub fn is_cancel_notice(text: &str) -> bool {
+    text == STILL_STOPPING
+        || text.starts_with("cancelling")
+        || text.starts_with("cancel requested")
+        || text.starts_with("turn cancelled")
+}
+
+fn mentions_cancel(d: &StepPayload) -> bool {
+    let low = |s: &str| s.to_lowercase().contains("cancel");
+    low(&d.text) || d.error.as_deref().is_some_and(low)
+}
+
 /// Words the first Esc by what is running; never promises more than the tool class delivers.
 pub fn cancel_message(activity: &Option<Activity>) -> String {
     match activity {
@@ -216,6 +229,11 @@ pub struct ToolEntry {
 }
 
 impl ToolEntry {
+    /// True when the backend reported the call as cancelled by the user.
+    pub fn is_cancelled(&self) -> bool {
+        self.data.error_kind.as_deref() == Some("cancelled")
+    }
+
     pub fn collapsed_label(&self) -> String {
         let d = &self.data;
         let (cleaned, in_background) = clean_tool_summary(&d.name, &d.summary);
@@ -232,8 +250,18 @@ impl ToolEntry {
         if self.running {
             s.push('…');
         } else {
-            if !d.ok {
+            if self.is_cancelled() {
+                s.push_str(" cancelled");
+            } else if !d.ok {
                 s.push_str(" failed");
+                let first = d
+                    .error
+                    .as_deref()
+                    .and_then(|e| e.lines().map(str::trim).find(|l| !l.is_empty()));
+                if let Some(line) = first {
+                    s.push_str(": ");
+                    s.push_str(&clip_chars(line, 80));
+                }
             }
             if d.duration_ms > 0 {
                 s.push_str(&format!(" ({})", format_duration(d.duration_ms)));
@@ -546,6 +574,16 @@ impl App {
         });
         self.unseen_output |= !self.follow;
         self.dirty = true;
+    }
+
+    /// Removes trailing "cancelling..." style notices so one final notice replaces the stack.
+    pub fn drop_cancel_notices(&mut self) {
+        while matches!(
+            self.transcript.last(),
+            Some(TranscriptEntry::Notice { text, .. }) if is_cancel_notice(text)
+        ) {
+            self.transcript.pop();
+        }
     }
 
     fn note_or(&mut self, note: Option<String>, fallback: String, is_error: bool) {
@@ -1072,11 +1110,15 @@ impl App {
             self.pending_permission = None;
         }
         self.finalize_streams();
+        let cancel_requested = self.cancel_stage > 0;
         if let Some(t) = self.find_tool(&s.call_id, true) {
             if s.summary.is_empty() {
                 s.summary = std::mem::take(&mut t.data.summary);
             }
             (t.data, t.running) = (s, false);
+            if cancel_requested && t.data.error_kind.is_none() && mentions_cancel(&t.data) {
+                t.data.error_kind = Some("cancelled".into());
+            }
         } else {
             self.transcript
                 .push(TranscriptEntry::Tool(Box::new(ToolEntry {
@@ -1090,6 +1132,9 @@ impl App {
 
     fn apply_done(&mut self, d: DonePayload) {
         use TranscriptEntry as E;
+        if d.cancelled {
+            self.drop_cancel_notices();
+        }
         self.throughput.end_stream();
         self.set_activity(None);
         (
@@ -1140,6 +1185,22 @@ impl App {
             }
         }
         self.finalize_streams();
+        if d.cancelled {
+            for e in self
+                .transcript
+                .iter_mut()
+                .rev()
+                .take_while(|e| !matches!(e, E::User(_)))
+            {
+                if let E::Tool(t) = e {
+                    if t.running {
+                        t.running = false;
+                        t.data.ok = false;
+                        t.data.error_kind = Some("cancelled".into());
+                    }
+                }
+            }
+        }
         for (hit, msg, err) in [
             (d.cancelled, "turn cancelled; conversation kept", false),
             (

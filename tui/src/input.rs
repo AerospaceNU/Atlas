@@ -198,6 +198,7 @@ fn handle_compose_key(app: &mut App, child: &mut ChildProcess, key: KeyEvent) ->
                 1 => {
                     app.cancel_stage = 2;
                     app.status_notice = Some(STILL_STOPPING.into());
+                    app.drop_cancel_notices();
                     app.push_notice(STILL_STOPPING, false);
                 }
                 _ => {}

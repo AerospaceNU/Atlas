@@ -25,6 +25,13 @@ tasks hit it.
 
 ### 1. Failed and cancelled tool rows look like successes (high, 3/3)
 
+**Status: fixed (top-5 fix 1).** Cancelled rows read `cancelled` with a yellow
+`⊘` glyph (`ToolEntry::is_cancelled`, `render/transcript.rs`), failed rows show the
+first error line, rows still running when a cancelled turn ends are marked
+cancelled, and the stacked cancel notices collapse into one
+(`App::drop_cancel_notices`). Test: `cancelled_and_failed_tool_rows_say_why_and_cancel_notices_collapse`.
+Captures: `local/pr-evidence/tui-ux/fix1-before.txt`, `fix1-after.txt`.
+
 `ToolEntry::collapsed_label` appends a bare " failed" with no cause, and a
 user-cancelled tool is rendered as an ordinary finished row with a duration
 (`Fetch satellite data (1m 53s)`). Tools that return a `Fix:` error but
