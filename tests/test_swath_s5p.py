@@ -175,3 +175,15 @@ def test_no2_band_math_and_time_series_carry_units(tmp_path: Path) -> None:
     assert "mol/m2" in bare.text, bare.text
     ts: Any = TimeSeriesTool().run({"stack": "no2_fix", "layer": "no2"}, store)
     assert "mol/m2" in ts.text, ts.text
+
+
+@pytest.mark.parametrize("collection", sorted(PRODUCTS))
+def test_live_catalogue_asset_key_netcdf_resolves(collection: str) -> None:
+    """The live CDSE STAC serves the single TROPOMI asset as ``netcdf``, not ``Product``."""
+    from atlas.data.profiles import resolve_asset
+
+    scene = _scene(collection)
+    scene.assets["netcdf"] = scene.assets.pop("Product")
+    resolved = resolve_asset(scene, PRODUCTS[collection][0])
+    assert resolved.key == "netcdf"
+    assert resolved.band is not None

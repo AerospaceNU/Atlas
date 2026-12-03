@@ -281,10 +281,13 @@ _S5P_COLLECTIONS: Final = (
 def _s5p(
     alias: str, collection: str, label: str, var: str, unit: str, gsd: float
 ) -> tuple[str, CollectionProfile]:
-    """One TROPOMI L2 product: a single NetCDF whose PRODUCT group holds data, qa_value and geo."""
+    """One TROPOMI L2 product: a single NetCDF whose PRODUCT group holds data, qa_value and geo.
+
+    The CDSE STAC item names its one asset ``Product``; the live catalogue serves ``netcdf``.
+    """
     band = BandProfile(
         alias=alias,
-        keys=("Product",),
+        keys=("Product", "netcdf"),
         source_band=var,
         gsd_m=gsd,
         kind="continuous",
