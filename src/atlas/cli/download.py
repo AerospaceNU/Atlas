@@ -18,6 +18,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from atlas.archive.index import record_clear_fraction
+from atlas.archive.store import CardStore
 from atlas.cli.fs import replace_with_retry
 from atlas.cli.preview import (
     clear_preview,
@@ -44,9 +46,8 @@ from atlas.data.qa_mask import (
     clear_fraction,
     find_qa_assets,
     onto_grid,
-    qa_pixel_mask,
+    qa_mask,
     radsat_mask,
-    scl_mask,
 )
 from atlas.geo.chipmeta import (
     BandInfo,
@@ -588,6 +589,7 @@ async def download_assets(
     write_sidecar: bool | None = None,
     mask: bool = False,
     mask_snow: bool = False,
+    card_store: CardStore | None = None,
 ) -> DownloadReport:
     """GET one native-resolution asset per scene, streamed to disk.
 
@@ -597,7 +599,9 @@ async def download_assets(
     outcome records the mask and its ``clear_fraction``. ``mask_snow`` adds
     snow and saturated pixels to the mask. A mask failure is recorded in
     ``mask_error`` and never fails the scene. A chip saved without ``mask``
-    loses any older mask, so none describes different pixels.
+    loses any older mask, so none describes different pixels. With
+    ``card_store``, the clear fraction is also set on the scene's stored card;
+    a scene whose card is not in the store is left alone.
 
     Existing non-empty files are skipped, except a GeoTIFF read as a window.
     A file under the pre-rename GOES name (``<id>.nc_data.nc``) counts as
@@ -773,7 +777,13 @@ async def download_assets(
                     if mask and window:
                         async with sem:
                             masked = await _write_mask(
-                                http, clients.get(scene.source), scene, present, None, mask_snow
+                                http,
+                                clients.get(scene.source),
+                                scene,
+                                present,
+                                None,
+                                mask_snow,
+                                card_store,
                             )
                     await record(
                         make(
@@ -930,7 +940,7 @@ async def download_assets(
         if mask and chip is not None:
             async with sem:
                 saved_mask = await _write_mask(
-                    http, clients.get(scene.source), scene, path, chip, mask_snow
+                    http, clients.get(scene.source), scene, path, chip, mask_snow, card_store
                 )
         else:
             _unlink_file(mask_path(path))
@@ -991,6 +1001,7 @@ async def _write_mask(
     data_path: Path,
     chip: CogRead | None,
     mask_snow: bool,
+    card_store: CardStore | None = None,
 ) -> tuple[Path | None, float | None, str | None]:
     """Write the QA mask beside a chip; return its path, clear fraction, or the error.
 
@@ -1008,11 +1019,7 @@ async def _write_mask(
         if chip is None:
             chip = await read_overview(data_path, min_long_side=_FULL_RESOLUTION)
         values, outside = await _qa_on_chip(http, client, qa.asset, chip)
-        if qa.kind == "scl":
-            masked = scl_mask(values, mask_snow=mask_snow)
-        else:
-            masked = qa_pixel_mask(values, mask_snow=mask_snow)
-        masked |= outside
+        masked = qa_mask(values, qa.preset, mask_snow=mask_snow) | outside
         if mask_snow and qa.radsat is not None:
             radsat, radsat_outside = await _qa_on_chip(http, client, qa.radsat[1], chip)
             masked |= radsat_mask(radsat) | radsat_outside
@@ -1033,7 +1040,10 @@ async def _write_mask(
             )
         )
         _commit_partial(partial, target)
-        return target, clear_fraction(masked), None
+        fraction = clear_fraction(masked)
+        if card_store is not None:
+            record_clear_fraction(card_store, scene, fraction)
+        return target, fraction, None
     except Exception as exc:
         _unlink_file(partial)
         return None, None, f"mask not written: {describe_error(exc)}"

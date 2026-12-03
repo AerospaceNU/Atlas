@@ -1,38 +1,33 @@
 """Per-pixel masks from a scene's own quality band.
 
-Sentinel-2 L2A carries a scene classification band (``SCL``). Landsat
-Collection 2 carries ``qa_pixel`` bit flags and a separate ``qa_radsat``
-saturation band. A mask is ``True`` where the pixel is not usable.
+The QA asset and its preset come from ``atlas.data.profiles`` (the ``qa`` alias:
+Sentinel-2 ``SCL``, Landsat ``qa_pixel``), and planes are decoded by
+``atlas.geo.qa.planes_from_qa``, so code and bit numbers stay in
+``chipmeta.QA_PRESETS``. A mask is ``True`` where the pixel is not usable.
 
 Cloud, cirrus, cloud shadow, and nodata are always masked. Snow and
-saturation are masked only with ``mask_snow``, since fresh snow often
-saturates the visible bands. Water is never masked.
+saturation (Landsat ``qa_radsat``) are masked only with ``mask_snow``, since
+fresh snow often saturates the visible bands. Water is never masked.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from atlas.data.base import Asset, Scene
 from atlas.data.cog import CogRead
+from atlas.data.profiles import AssetNotFound, resolve_asset
+from atlas.geo.qa import planes_from_qa
 
-# Sentinel-2 L2A scene classification codes.
-_SCL_ALWAYS = (0, 3, 8, 9, 10)  # nodata, cloud shadow, cloud medium, cloud high, cirrus
-_SCL_SNOW = (1, 11)  # saturated or defective, snow or ice
+# Presets a mask is built from. HLS ``hls-fmask`` decodes the same way but is not enabled yet.
+_PRESETS = frozenset({"s2-scl", "landsat-qa-pixel"})
+_RADSAT_PRESET = "landsat-qa-radsat"
+_ALWAYS = ("nodata", "cloud", "cirrus", "cloud_shadow")
+_WITH_SNOW = ("snow", "saturated")
 
-# Landsat Collection 2 QA_PIXEL bits.
-_QA_ALWAYS = (
-    (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4)
-)  # fill, dilated, cirrus, cloud, shadow
-_QA_SNOW = 1 << 5
-# QA_RADSAT bits 0-10 flag a saturated band. Bit 11 is terrain occlusion.
-_RADSAT_BANDS = 0x7FF
-
-QaKind = Literal["scl", "qa_pixel"]
 # QA values on a chip grid, and True where the chip lies outside the QA band.
 QaGrid = tuple[NDArray[np.generic], NDArray[np.bool_]]
 
@@ -41,47 +36,53 @@ QaGrid = tuple[NDArray[np.generic], NDArray[np.bool_]]
 class QaAssets:
     """The quality assets of one scene that a mask is decoded from."""
 
-    kind: QaKind
+    preset: str
     key: str
     asset: Asset
     radsat: tuple[str, Asset] | None = None
 
 
 def find_qa_assets(scene: Scene) -> QaAssets | None:
-    """Return the scene's SCL or QA_PIXEL asset, or None when it has neither.
+    """Return the scene's QA asset and preset, or None when it has no supported one.
 
-    Asset keys are matched case-insensitively, so Planetary Computer ``SCL``
-    and Earth Search ``scl`` both match.
+    Landsat also pairs ``qa_radsat`` when the scene has it.
     """
-    by_lower = {key.lower(): key for key in scene.assets}
-    if "scl" in by_lower:
-        key = by_lower["scl"]
-        return QaAssets(kind="scl", key=key, asset=scene.assets[key])
-    if "qa_pixel" in by_lower:
-        key = by_lower["qa_pixel"]
-        radsat_key = by_lower.get("qa_radsat")
-        radsat = (radsat_key, scene.assets[radsat_key]) if radsat_key is not None else None
-        return QaAssets(kind="qa_pixel", key=key, asset=scene.assets[key], radsat=radsat)
-    return None
+    try:
+        qa = resolve_asset(scene, "qa")
+    except AssetNotFound:
+        return None
+    preset = qa.band.qa_preset if qa.band is not None else None
+    if preset not in _PRESETS:
+        return None
+    radsat: tuple[str, Asset] | None = None
+    if preset == "landsat-qa-pixel":
+        try:
+            found = resolve_asset(scene, "qa_radsat")
+        except AssetNotFound:
+            pass
+        else:
+            radsat = (found.key, found.asset)
+    return QaAssets(preset=preset, key=qa.key, asset=qa.asset, radsat=radsat)
 
 
-def scl_mask(scl: NDArray[np.generic], *, mask_snow: bool) -> NDArray[np.bool_]:
-    """Masked pixels of a Sentinel-2 SCL band."""
-    codes = _SCL_ALWAYS + _SCL_SNOW if mask_snow else _SCL_ALWAYS
-    return np.isin(scl, codes)
+def qa_mask(values: NDArray[np.generic], preset: str, *, mask_snow: bool) -> NDArray[np.bool_]:
+    """Masked pixels of a QA band decoded with ``preset``."""
+    return _union(values, preset, _ALWAYS + _WITH_SNOW if mask_snow else _ALWAYS)
 
 
-def qa_pixel_mask(qa: NDArray[np.generic], *, mask_snow: bool) -> NDArray[np.bool_]:
-    """Masked pixels of a Landsat Collection 2 QA_PIXEL band."""
-    bits = _QA_ALWAYS | _QA_SNOW if mask_snow else _QA_ALWAYS
-    masked: NDArray[np.bool_] = (qa.astype(np.uint32) & bits) != 0
-    return masked
-
-
-def radsat_mask(radsat: NDArray[np.generic]) -> NDArray[np.bool_]:
+def radsat_mask(values: NDArray[np.generic]) -> NDArray[np.bool_]:
     """Pixels where any band of a Landsat QA_RADSAT band is saturated."""
-    saturated: NDArray[np.bool_] = (radsat.astype(np.uint32) & _RADSAT_BANDS) != 0
-    return saturated
+    return _union(values, _RADSAT_PRESET, ("saturated",))
+
+
+def _union(values: NDArray[np.generic], preset: str, names: tuple[str, ...]) -> NDArray[np.bool_]:
+    planes = planes_from_qa(values, preset)
+    masked = np.zeros(np.shape(values), dtype=np.bool_)
+    for name in names:
+        plane = planes.get(name)
+        if plane is not None:
+            masked |= plane
+    return masked
 
 
 def onto_grid(read: CogRead, chip: CogRead) -> QaGrid:

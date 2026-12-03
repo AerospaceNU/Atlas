@@ -7,7 +7,13 @@ from atlas.archive.card import (
     SceneCard,
     make_index_id,
 )
-from atlas.archive.index import CardBatch, SkippedScene, cards_from_catalog, record_catalog
+from atlas.archive.index import (
+    CardBatch,
+    SkippedScene,
+    cards_from_catalog,
+    record_catalog,
+    record_clear_fraction,
+)
 from atlas.archive.store import (
     CardLookup,
     CardStore,
@@ -31,4 +37,5 @@ __all__ = [
     "cards_from_catalog",
     "make_index_id",
     "record_catalog",
+    "record_clear_fraction",
 ]

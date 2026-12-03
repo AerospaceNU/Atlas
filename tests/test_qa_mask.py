@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import argparse
+import asyncio
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -8,16 +11,21 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
+from atlas.archive import SceneCard, TTLCardStore
+from atlas.archive.store import CardStore
+from atlas.cli.data import run_data
 from atlas.cli.download import DownloadOutcome, download_assets, mask_path
-from atlas.data.base import Asset, BBox, Scene
-from atlas.data.cog import CogRead, encode_cog, read_overview
-from atlas.data.qa_mask import (
-    find_qa_assets,
-    onto_grid,
-    qa_pixel_mask,
-    radsat_mask,
-    scl_mask,
+from atlas.data.base import (
+    Asset,
+    BBox,
+    DataPullClient,
+    PullRequest,
+    PullResult,
+    Scene,
+    SceneKind,
 )
+from atlas.data.cog import CogRead, encode_cog, read_overview
+from atlas.data.qa_mask import find_qa_assets, onto_grid, qa_mask, radsat_mask
 
 # A 10 m-style band grid and a 20 m-style QA grid over the same corner.
 _ORIGIN_X, _ORIGIN_Y = -71.0, 42.0
@@ -70,10 +78,11 @@ def _asset(path: str) -> Asset:
     )
 
 
-def _scene(**qa: str) -> Scene:
+def _scene(collection: str = "sentinel-2-l2a", source: str = "sentinel2", **qa: str) -> Scene:
     return Scene(
         id="tile",
-        source="sentinel2",
+        source=source,
+        collection=collection,
         datetime=datetime(2024, 7, 1, tzinfo=UTC),
         bbox=_AOI,
         platform="sentinel-2a",
@@ -81,8 +90,18 @@ def _scene(**qa: str) -> Scene:
     )
 
 
+def _landsat(**qa: str) -> Scene:
+    return _scene(collection="landsat-c2-l2", source="landsat8", **qa)
+
+
 async def _pull(
-    scene: Scene, blobs: dict[str, bytes], out: Path, *, mask: bool = True, mask_snow: bool = False
+    scene: Scene,
+    blobs: dict[str, bytes],
+    out: Path,
+    *,
+    mask: bool = True,
+    mask_snow: bool = False,
+    card_store: CardStore | None = None,
 ) -> DownloadOutcome:
     async with httpx.AsyncClient(transport=_served(blobs)) as http:
         report = await download_assets(
@@ -94,6 +113,7 @@ async def _pull(
             bbox=_AOI,
             mask=mask,
             mask_snow=mask_snow,
+            card_store=card_store,
         )
     return report.outcomes[0]
 
@@ -103,17 +123,18 @@ async def _pull(
 
 def test_scl_masks_cloud_shadow_cirrus_and_nodata_but_keeps_water() -> None:
     codes = np.arange(12, dtype=np.uint8)
-    masked = set(np.flatnonzero(scl_mask(codes, mask_snow=False)).tolist())
+    masked = set(np.flatnonzero(qa_mask(codes, "s2-scl", mask_snow=False)).tolist())
     assert masked == {0, 3, 8, 9, 10}
     # Snow-ice and saturated join only with mask_snow. Water (6) never does.
-    assert set(np.flatnonzero(scl_mask(codes, mask_snow=True)).tolist()) == {0, 1, 3, 8, 9, 10, 11}
+    with_snow = set(np.flatnonzero(qa_mask(codes, "s2-scl", mask_snow=True)).tolist())
+    assert with_snow == {0, 1, 3, 8, 9, 10, 11}
 
 
 def test_qa_pixel_bits() -> None:
     fill, dilated, cirrus, cloud, shadow, snow, clear, water = (1 << bit for bit in range(8))
     qa = np.array([fill, dilated, cirrus, cloud, shadow, snow, clear, water], dtype=np.uint16)
-    assert qa_pixel_mask(qa, mask_snow=False).tolist() == [1, 1, 1, 1, 1, 0, 0, 0]
-    assert qa_pixel_mask(qa, mask_snow=True).tolist() == [1, 1, 1, 1, 1, 1, 0, 0]
+    assert qa_mask(qa, "landsat-qa-pixel", mask_snow=False).tolist() == [1, 1, 1, 1, 1, 0, 0, 0]
+    assert qa_mask(qa, "landsat-qa-pixel", mask_snow=True).tolist() == [1, 1, 1, 1, 1, 1, 0, 0]
 
 
 def test_radsat_ignores_terrain_occlusion() -> None:
@@ -134,13 +155,17 @@ def test_onto_grid_takes_the_qa_pixel_under_each_centre() -> None:
     assert outside[:, 4].all() and not outside[:, :4].any()
 
 
-def test_qa_assets_match_either_case_and_pair_radsat() -> None:
+def test_qa_assets_come_from_the_collection_profile() -> None:
     s2 = find_qa_assets(_scene(scl="/scl.tif"))
-    assert s2 is not None and (s2.kind, s2.key) == ("scl", "scl")
-    landsat = find_qa_assets(_scene(QA_PIXEL="/qa.tif", qa_radsat="/radsat.tif"))
-    assert landsat is not None and landsat.kind == "qa_pixel"
+    assert s2 is not None and (s2.preset, s2.key) == ("s2-scl", "scl")
+    landsat = find_qa_assets(_landsat(QA_PIXEL="/qa.tif", qa_radsat="/radsat.tif"))
+    assert landsat is not None and landsat.preset == "landsat-qa-pixel"
     assert landsat.radsat is not None and landsat.radsat[0] == "qa_radsat"
     assert find_qa_assets(_scene()) is None
+    # A collection without a profile has no known QA band, whatever its keys.
+    assert find_qa_assets(_scene(collection="unprofiled", SCL="/scl.tif")) is None
+    # HLS Fmask has a preset but is not enabled for masks yet.
+    assert find_qa_assets(_scene(collection="hls2-s30", Fmask="/fmask.tif")) is None
 
 
 # --- download ---------------------------------------------------------------
@@ -181,7 +206,7 @@ async def test_landsat_saturation_is_masked_only_with_mask_snow(
         "/qa.tif": _qa(1 << 6, dtype=np.uint16),  # clear
         "/radsat.tif": _qa(1 << 3, dtype=np.uint16),  # band 4 saturated
     }
-    scene = _scene(qa_pixel="/qa.tif", qa_radsat="/radsat.tif")
+    scene = _landsat(qa_pixel="/qa.tif", qa_radsat="/radsat.tif")
     outcome = await _pull(scene, blobs, tmp_path, mask_snow=mask_snow)
     assert outcome.clear_fraction == fraction
 
@@ -225,3 +250,104 @@ async def test_missing_qa_band_is_a_mask_error_not_a_failure(tmp_path: Path) -> 
     assert outcome.status == "saved"
     assert outcome.mask is None
     assert "no SCL or qa_pixel" in (outcome.mask_error or "")
+
+
+@pytest.mark.asyncio
+async def test_clear_fraction_is_set_on_the_stored_card(tmp_path: Path) -> None:
+    scene = _scene(SCL="/scl.tif")
+    store = TTLCardStore()
+    store.put(SceneCard.from_scene(scene))
+    blobs = {"/red.tif": _red(), "/scl.tif": _qa(4)}
+
+    await _pull(scene, blobs, tmp_path, card_store=store)
+
+    (card,) = store.list()
+    assert card.clear_fraction == 1.0
+
+
+@pytest.mark.asyncio
+async def test_a_scene_without_a_stored_card_is_left_alone(tmp_path: Path) -> None:
+    store = TTLCardStore()
+    outcome = await _pull(
+        _scene(SCL="/scl.tif"), {"/red.tif": _red(), "/scl.tif": _qa(4)}, tmp_path, card_store=store
+    )
+    assert outcome.clear_fraction == 1.0
+    assert store.list() == []
+
+
+# --- atlas data -------------------------------------------------------------
+
+
+class _Found(DataPullClient):
+    satellite = "sentinel2"
+    scene_kind = SceneKind.optical
+
+    async def search(self, request: PullRequest) -> PullResult:
+        return PullResult(request=request, scenes=[_scene(SCL="/scl.tif")])
+
+
+def _cli_args(tmp_path: Path, *, mask: bool, mask_snow: bool) -> argparse.Namespace:
+    return argparse.Namespace(
+        list_catalog=False,
+        satellite="sentinel2",
+        kind="optical",
+        date="2024-07-01:2024-07-01",
+        coords=f"{_AOI.west},{_AOI.south},{_AOI.east},{_AOI.north}",
+        out=tmp_path,
+        limit=10,
+        min_cloud_cover=None,
+        max_cloud_cover=None,
+        concurrency=2,
+        search_only=False,
+        yes=True,
+        asset="red",
+        table=None,
+        variables=None,
+        points=None,
+        polygon=None,
+        mask=mask,
+        mask_snow=mask_snow,
+    )
+
+
+@pytest.mark.parametrize(
+    ("mask", "mask_snow", "fraction"),
+    [(True, False, 1.0), (False, True, 0.0)],  # --mask-snow alone implies --mask
+)
+def test_cli_mask_flags_reach_the_manifest(
+    tmp_path: Path, mask: bool, mask_snow: bool, fraction: float
+) -> None:
+    http = httpx.AsyncClient(transport=_served({"/red.tif": _red(), "/scl.tif": _qa(11)}))
+    try:
+        code = run_data(
+            _cli_args(tmp_path, mask=mask, mask_snow=mask_snow),
+            clients={"sentinel2": _Found()},
+            http=http,
+        )
+    finally:
+        asyncio.run(http.aclose())
+
+    assert code == 0
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    (source,) = manifest["sources"]
+    assert source["masks"] == [
+        {"id": "tile", "path": "sentinel2/tile_red.mask.tif", "clear_fraction": fraction}
+    ]
+    assert (tmp_path / "sentinel2" / "tile_red.mask.tif").is_file()
+
+
+def test_cli_without_mask_writes_no_mask(tmp_path: Path) -> None:
+    http = httpx.AsyncClient(transport=_served({"/red.tif": _red()}))
+    try:
+        code = run_data(
+            _cli_args(tmp_path, mask=False, mask_snow=False),
+            clients={"sentinel2": _Found()},
+            http=http,
+        )
+    finally:
+        asyncio.run(http.aclose())
+
+    assert code == 0
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["sources"][0]["masks"] == []
+    assert not (tmp_path / "sentinel2" / "tile_red.mask.tif").exists()
