@@ -219,7 +219,7 @@ def test_tool_summary_distinguishes_satellite_fetches() -> None:
 def test_tool_summary_distinguishes_bbox_only_fetches() -> None:
     from atlas.agent.runtime import tool_summary
 
-    def call(bbox: list[float]) -> ToolCall:
+    def call(bbox: object) -> ToolCall:
         return ToolCall(
             id="c",
             name="get_satellite_data",
@@ -233,4 +233,23 @@ def test_tool_summary_distinguishes_bbox_only_fetches() -> None:
 
     a = tool_summary(call([-118.5, 34.0, -118.0, 34.5]))
     b = tool_summary(call([-110.5, 35.0, -110.0, 35.5]))
+    assert a != b and "-118.50,34.00,-118.00,34.50" in a
+
+
+def test_tool_summary_reads_real_bbox_dict_shape() -> None:
+    from atlas.agent.runtime import tool_summary
+
+    def call(west: float) -> ToolCall:
+        return ToolCall(
+            id="c",
+            name="get_satellite_data",
+            arguments={
+                "sources": ["sentinel1"],
+                "start_date": "2024-06-01",
+                "end_date": "2024-06-30",
+                "bbox": {"west": west, "south": 34.0, "east": west + 0.5, "north": 34.5},
+            },
+        )
+
+    a, b = tool_summary(call(-118.5)), tool_summary(call(-110.5))
     assert a != b and "-118.50,34.00,-118.00,34.50" in a

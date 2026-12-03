@@ -126,6 +126,31 @@ pub fn clean_tool_summary<'a>(tool: &str, raw_summary: &'a str) -> (&'a str, boo
     (stripped, false)
 }
 
+/// `lat,lon` or `west,south,east,north` (2 dp) from fetch arguments, when present.
+fn location_text(map: &serde_json::Map<String, Value>) -> Option<String> {
+    if let (Some(lat), Some(lon)) = (
+        map.get("latitude").and_then(Value::as_f64),
+        map.get("longitude").and_then(Value::as_f64),
+    ) {
+        return Some(format!("{lat:.2},{lon:.2}"));
+    }
+    let b = map.get("bbox")?;
+    let nums: Vec<f64> = if let Some(o) = b.as_object() {
+        ["west", "south", "east", "north"]
+            .iter()
+            .filter_map(|k| o.get(*k).and_then(Value::as_f64))
+            .collect()
+    } else {
+        b.as_array()?.iter().filter_map(Value::as_f64).collect()
+    };
+    (nums.len() == 4).then(|| {
+        nums.iter()
+            .map(|v| format!("{v:.2}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    })
+}
+
 /// Derives a short "source dates" label from tool arguments when the backend sent no summary.
 pub fn argument_summary(args: Option<&Value>) -> String {
     let Some(map) = args.and_then(Value::as_object) else {
@@ -147,6 +172,9 @@ pub fn argument_summary(args: Option<&Value>) -> String {
     let mut parts: Vec<String> = source.into_iter().collect();
     if let (Some(a), Some(b)) = (text("start_date"), text("end_date")) {
         parts.push(format!("{a}..{b}"));
+    }
+    if let Some(place) = location_text(map) {
+        parts.push(place);
     }
     if parts.is_empty() {
         if let Some(v) = text("id")
@@ -170,11 +198,24 @@ pub fn is_cancel_notice(text: &str) -> bool {
         || text.starts_with(CANCEL_DONE)
 }
 
-/// True when the backend's own error string says the user cancelled the call.
+/// Backend wording the cancel flow keys on. Keep in step with `src/atlas/agent/runtime.py`
+/// (`error="cancelled by the user"`) and `tools/BashTool.py` (`Command cancelled`); the Python
+/// test `test_cancel_wordings_are_pinned` fails if either changes.
+/// `_STOPPED_CANCELLED` in runtime.py, the response text the TUI replaces with one notice.
+const STOPPED_ECHO: &str = "Stopped at your request.";
+const CANCEL_ERROR: &str = "cancelled by the user";
+const CANCEL_RESULT_BASH: &str = "Command cancelled";
+const CANCEL_RESULT_PLAIN: &str = "cancelled";
+
+/// True when the backend says the user cancelled the call, in its error or, for tools that
+/// return a normal result after a kill (`bash`, geo tools), in the result's first line.
 fn mentions_cancel(d: &StepPayload) -> bool {
+    let first = d.text.lines().next().unwrap_or("").trim();
     d.error
         .as_deref()
-        .is_some_and(|e| e.to_lowercase().contains("cancelled by the user"))
+        .is_some_and(|e| e.to_lowercase().contains(CANCEL_ERROR))
+        || first == CANCEL_RESULT_PLAIN
+        || first.starts_with(CANCEL_RESULT_BASH)
 }
 
 /// Words the first Esc by what is running; never promises more than the tool class delivers.
@@ -233,17 +274,25 @@ fn human_age(mtime: f64, now: f64) -> String {
     }
 }
 
-/// One `/artifacts` row: size and age first, then the path below `.atlas/analysis/`.
+/// Replaces a leading `home` directory with `~` so long absolute paths stay readable.
+pub fn tilde_path(path: &str, home: Option<&str>) -> String {
+    match home.filter(|h| !h.is_empty() && *h != "/") {
+        Some(h) => match path.strip_prefix(h) {
+            Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+            _ => path.to_string(),
+        },
+        None => path.to_string(),
+    }
+}
+
+/// One `/artifacts` row: size and age first, then the absolute path (`~` for home).
 pub fn artifact_row(file: &ArtifactFile, now: f64) -> String {
-    let path = file
-        .path
-        .split_once(".atlas/analysis/")
-        .map_or(file.path.as_str(), |(_, rest)| rest);
+    let home = std::env::var("HOME").ok();
     format!(
         "{:>9}  {:>7}  {}",
         human_size(file.size),
         human_age(file.mtime, now),
-        path
+        tilde_path(&file.path, home.as_deref())
     )
 }
 
@@ -1286,7 +1335,7 @@ impl App {
                 self.transcript.push(entry);
             }
         }
-        let cancel_echo = d.cancelled && d.response.trim() == "Stopped at your request.";
+        let cancel_echo = d.cancelled && d.response.trim() == STOPPED_ECHO;
         if !d.response.is_empty() && !cancel_echo {
             match self.transcript.last_mut() {
                 Some(E::Assistant {

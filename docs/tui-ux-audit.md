@@ -2,12 +2,15 @@
 
 Three sessions drove the real Rust TUI (`uv run atlas`, tmux, 140x45 with one
 resize to 100x30, real OpenRouter key) through the tasks below. **Provenance:**
-only the `before/` captures (`flood-`, `burn-`, `ndvi-`) are live-model runs. The
-live key later returned HTTP 401, so every before/after capture of a fix
-(`fix*-*.txt`, `final-before.txt`, `final-after.txt`) uses a deterministic
-scripted backend (`scripted_backend.py`, no model, no network) and is synthetic.
-`final-before.txt` / `final-after.txt` run the same script against the
-pre-fix binary and HEAD. Captures are in
+the `before/` captures (`flood-`, `burn-`, `ndvi-`) are live-model runs. The
+per-fix `fix*-before.txt` / `fix*-after.txt` pairs were regenerated against the
+final binary and the pre-fix binary (origin/main Python for the before side). All
+five pairs are live runs: fixes 1, 2 and 5 drive a live-model `bash sleep 120`
+(cancel with Esc, then Ctrl+R), fix 4 a live-model pair of parallel
+`get_satellite_data` calls, and fix 3 `/artifacts` on the real backend over a
+workspace with seeded analysis files (no model call needed). The live fix 1 run
+also found that a cancelled `bash` returns a normal result (`Command cancelled`),
+which the TUI now recognises. Captures are in
 `local/pr-evidence/tui-ux/before/` (gitignored; named `flood-NN`, `burn-NN`,
 `ndvi-NN`, `.txt`). Frictions seen in more than one task are merged and ranked by
 severity x frequency x user impact. Source pointers were checked against
@@ -29,7 +32,29 @@ resize reflow, draft kept while the agent works, cost and tok/s in the footer.
 Severity: critical > high > medium > low. "Frequency" is how many of the three
 tasks hit it.
 
-### 1. Failed and cancelled tool rows look like successes (high, 3/3)
+### 1. Long tool calls give no progress, and cancel and timeouts take minutes (critical, 3/3) — DEFERRED (operator decision)
+
+The most-hit friction of all three sessions. A `get_satellite_data` call ran for
+1-10+ minutes with only a spinner and an elapsed timer: no bytes, files or scenes
+done, so the user cannot tell a slow download from a hung one. Esc took 50-110 s
+to take effect because the download loop does not poll the cancel scope, and one
+retry ran past 10 minutes before the 600 s cap stopped it. Items 3, 6 and 17 are
+the visible and agent-side parts of this one problem.
+Captures: `flood-05-download`, `flood-10-esc-once`, `burn-07-fetching3`,
+`ndvi-05-fetching-12s`, `ndvi-17-over-600s`.
+Files: `tui/src/render/transcript.rs` and `tui/src/app.rs` (`ToolEntry`, the
+running-row label), `tui/src/protocol.rs` (new event); Python
+`src/atlas/agent/rpc.py`, `src/atlas/agent/tools/retrieve_data_tool.py`.
+Fix: add an additive `tool_progress` event (call id, bytes done, files done/total)
+emitted by the download loop, show it on the running row
+(`Fetch ... 412 MB, 3/9 files, 1m06s`), and have the download loop poll
+`RunScope.cancelled` between chunks so Esc is prompt.
+**Deferred:** this needs a protocol and backend change, which this PR keeps out of
+scope (TUI only plus one small list handler). Operator decision whether to take
+it as the next PR; it should be first in line. The TUI half already shipped here
+(labels distinguish parallel fetches, one cancel notice) is the groundwork.
+
+### 2. Failed and cancelled tool rows look like successes (high, 3/3)
 
 **Status: fixed (top-5 fix 1).** Cancelled rows read `cancelled` with a yellow
 `⊘` glyph (`ToolEntry::is_cancelled`, `render/transcript.rs`), failed rows show the
@@ -50,7 +75,7 @@ was running when the turn was cancelled as "cancelled" with a distinct glyph.
 Python side (`src/atlas/agent/rpc.py` step payload) may also set `ok=false`
 when the result carries a `Fix:` line.
 
-### 2. Cancel feedback is slow, repeated and contradictory (high, 3/3)
+### 3. Cancel feedback is slow, repeated and contradictory (high, 3/3)
 
 Esc during a download prints "cancel requested; the tool stops at its next
 check", the spinner continues for 50-110 s, a second Esc adds "Still stopping",
@@ -66,7 +91,7 @@ Fix: one notice that is replaced (not appended) when the turn ends; collapse
 kept. (Done: one notice, "Stopped at your request; conversation kept"; the
 backend's duplicate response text is suppressed.) Backend (out of scope here): poll the cancel flag between download chunks.
 
-### 3. Ctrl+R "resume" is a silent no-op after a user cancel (high, 3/3)
+### 4. Ctrl+R "resume" is a silent no-op after a user cancel (high, 3/3)
 
 **Status: fixed (top-5 fix 2), TUI and backend.** The backend now accepts
 `resume` after a user cancel (`AgentSession._advance` sets `interrupted` from
@@ -97,7 +122,7 @@ Fix: record "last turn was cancelled" and let Ctrl+R resume in that state; show
 "Ctrl+R resume" in the footer after a cancel; print "nothing to resume" when
 the key is not applicable.
 
-### 4. Figures and tables cannot be found or opened (high, 3/3) — FIXED (fix 3)
+### 5. Figures and tables cannot be found or opened (high, 3/3) — FIXED (fix 3)
 
 The deliverable is a workspace-relative path in prose. `/artifacts` prints only
 the session id (`artifacts: 232b023937af`) because analysis products live in
@@ -110,10 +135,10 @@ rendering), Python `src/atlas/agent/layout.py` (`list_entries`) and
 Fix: `/artifacts` lists files under `.atlas/analysis/{figures,tables,exports}`
 with absolute path, size and mtime (newest first); optionally `/open N`.
 Status: fixed. The list payload gains an optional `files` array (additive;
-`items` unchanged) from `layout.list_analysis_files`; the TUI renders path, size
-and age. No `/open`. Captures: `fix3-before.txt`, `fix3-after.txt`.
+`items` unchanged) from `layout.list_analysis_files`; the TUI renders size, age
+and the absolute path (`~` for the home directory). No `/open`. Captures: `fix3-before.txt`, `fix3-after.txt`.
 
-### 5. Running tool rows carry no arguments; parallel rows are indistinguishable (high, 3/3; critical for ndvi) — FIXED (fix 4)
+### 6. Running tool rows carry no arguments; parallel rows are indistinguishable (high, 3/3; critical for ndvi) — FIXED (fix 4)
 
 Two parallel `Fetch satellite data… 1m06s` rows are identical. The summary
 shown is whatever Python sends in `tool_start`; for satellite tools it is empty,
@@ -132,7 +157,7 @@ Fixed: `tool_summary` now gives `get_satellite_data` a source, date range and
 location summary, and `ToolEntry::collapsed_label` falls back to an argument
 summary when the summary is empty. Progress events remain deferred.
 
-### 6. Stale tok/s and unlabelled footer numbers (medium, 3/3) — PARTLY FIXED (fix 5)
+### 7. Stale tok/s and unlabelled footer numbers (medium, 3/3) — PARTLY FIXED (fix 5)
 
 Fixed: stale tok/s and spend (now labelled "spent $"). Deferred: the
 context-meter denominator (fixed 1M constant, so the bar stays near empty).
@@ -146,7 +171,7 @@ Files: `tui/src/render/status.rs` , `tui/src/app.rs`.
 Fix: show tok/s only while a stream is live, otherwise dimmed with a "last"
 prefix or hidden; label spend.
 
-### 7. Approval prompts: cryptic, sometimes false, repeated per tool (medium, 2/3)
+### 8. Approval prompts: cryptic, sometimes false, repeated per tool (medium, 2/3)
 
 `overwrite=true` dialogs say "replaces existing output" even for new ids and
 hide the arguments; `a` (session) covers one tool only; no bell on wait.
@@ -154,54 +179,64 @@ Captures: `burn-22-approval2`, `ndvi-20-approval`, `ndvi-22-repeated-approval`.
 Files: `tui/src/approval.rs`, `tui/src/render/overlays.rs`; Python approval
 payload. Note the session default differs from the documented `allow`
 (`.atlas/agent.toml` absent -> `ask` observed): clarify docs or default.
+Fix: show the tool arguments in the dialog, say 'replaces existing output' only
+when the id exists, let `a` cover a tool family, ring the bell on wait. Deferred.
 
-### 8. Scroll/follow state and off-screen notices (medium, 2/3)
+### 9. Scroll/follow state and off-screen notices (medium, 2/3)
 
 After expanding a thought, follow is lost and only a faint "new output (End)"
 hint remains; `/copy` and `/artifacts` confirmations land off-screen when
 scrolled up. Files: `tui/src/app.rs` (`push_notice`, scroll),
 `tui/src/render/transcript.rs`, `tui/src/render/status.rs`.
 Captures: `burn-30-not_following`, `burn-39-copy`.
+Severity: medium. Fix: keep follow on when an expand toggles, and show notices pinned in the footer when scrolled up. Deferred.
 
-### 9. Blank-row spacing and top-anchored transcript (medium, 2/3)
+### 10. Blank-row spacing and top-anchored transcript (medium, 2/3)
 
 Each tool/thought row is followed by a blank line; short transcripts anchor to
 the top with a large void above the composer. At 100x30 only ~8 tool rows fit.
 Files: `tui/src/render/transcript.rs`, `tui/src/render/mod.rs`.
 Captures: `flood-03-first-progress`, `ndvi-16-resize-100x30`.
+Severity: medium. Fix: drop the blank row between collapsed tool rows and bottom-anchor short transcripts. Deferred.
 
-### 10. Thought blocks: uncapped expansion, selection lands on thoughts (low, 3/3)
+### 11. Thought blocks: uncapped expansion, selection lands on thoughts (low, 3/3)
 
 Expanded thoughts dump up to 178 lines; Shift+Up selects thoughts before tools.
 Files: `tui/src/app.rs` (`select_expandable`, `toggle_selected`),
 `tui/src/render/transcript.rs`. Captures: `flood-06-expand-running`,
 `burn-26-expand_tool`, `ndvi-07-expand-running`.
+Severity: low. Fix: cap expanded thoughts at ~30 lines with a 'more' marker; skip thoughts in Shift+Up. Deferred.
 
-### 11. Right-edge text/scrollbar collision and resize artifacts (low, 3/3)
+### 12. Right-edge text/scrollbar collision and resize artifacts (low, 3/3)
 
 Long paths touch the scrollbar column; after a resize stray border glyphs
 remain. Files: `tui/src/markdown.rs`, `tui/src/render/transcript.rs` (Scrollbar
 ~L123), `tui/src/main.rs` (resize event). Captures: `flood-22-final`,
 `burn-11-resize100x30`.
+Severity: low. Fix: wrap markdown at width minus the scrollbar column; clear the terminal on resize. Deferred.
 
-### 12. Help overlay: tools as labels only, clipped, "Ctrl+" typo (low, 3/3)
+### 13. Help overlay: tools as labels only, clipped, "Ctrl+" typo (low, 3/3)
 
 Files: `tui/src/render/overlays.rs`, `tui/src/commands.rs`.
 Captures: `flood-02-help`, `ndvi-02-help`, `ndvi-03-help-scroll`.
+Severity: low. Fix: show one-line tool descriptions, scroll the overlay, fix the 'Ctrl+' typo. Deferred.
 
-### 13. Startup shows a blank screen for several seconds; long workspace path in banner (low, 2/3)
+### 14. Startup shows a blank screen for several seconds; long workspace path in banner (low, 2/3)
 
 Files: `tui/src/render/mod.rs`, `tui/src/process.rs`. Capture: `flood-01-startup`.
+Severity: low. Fix: draw the banner before the backend is ready with a 'starting' status; elide the middle of long paths. Deferred.
 
-### 14. Composer: Esc cancels the turn instead of clearing a draft; Ctrl+U unbound (low, 1/3)
+### 15. Composer: Esc cancels the turn instead of clearing a draft; Ctrl+U unbound (low, 1/3)
 
 Files: `tui/src/input.rs`, `tui/src/render/composer.rs`. Capture: `burn-12-esc1`.
+Severity: low. Fix: Esc clears a non-empty draft first, cancels only on an empty one; bind Ctrl+U. Deferred.
 
-### 15. Alt-screen only, no scrollback after quit (low, 1/3)
+### 16. Alt-screen only, no scrollback after quit (low, 1/3)
 
 Files: `tui/src/main.rs` (alternate screen). Capture: `ndvi-23-final-scrollback`.
+Severity: low. Fix: print a transcript summary to the main screen on quit. Deferred.
 
-### 16. Agent-side issues (not TUI, flagged for the PR text)
+### 17. Agent-side issues (not TUI, flagged for the PR text) (medium, 3/3)
 
 Whole-file downloads for small windows (~1-3 GB), 600 s cap not firing on one
 retry, chips left without sidecars after a cancel, `prepare_stack` scene-id
@@ -209,28 +244,29 @@ mismatch, 429s without visible retry, NDVI figure x-axis shows only the year,
 `matplotlib` missing so the agent hand-drew a chart. Files:
 `src/atlas/agent/tools/retrieve_data_tool.py`, `src/atlas/geo`. Out of scope
 for this PR (no backend changes).
+Fix: stream-window downloads, honour the 600 s cap on retries, write sidecars before the chip. Deferred (backend).
 
 ## Top 5 to fix in this PR
 
 Chosen for impact and for being contained in `tui/src` (plus one small Python
 list-handler change).
 
-1. **Failed and cancelled rows state what happened** (items 1 and 2). Files:
+1. **(done) Failed and cancelled rows state what happened** (items 2 and 3). Files:
    `tui/src/app.rs`, `tui/src/render/transcript.rs`, `tui/src/tests.rs`.
    Includes collapsing the stacked cancel notices into one.
-2. **Ctrl+R works after a user cancel, with a footer hint and a "nothing to
-   resume" notice** (item 3). Files: `tui/src/input.rs`, `tui/src/app.rs`,
+2. **(done) Ctrl+R works after a user cancel, with a footer hint and a "nothing to
+   resume" notice** (item 4). Files: `tui/src/input.rs`, `tui/src/app.rs`,
    `tui/src/render/status.rs`, `src/atlas/agent/session.py` (backend; operator
    may defer), `tests/test_rpc_cancel_resume.py`.
-3. **(done) `/artifacts` lists real analysis files** with absolute paths (item 4).
+3. **(done) `/artifacts` lists real analysis files** with absolute paths (item 5).
    Files: `src/atlas/agent/rpc.py`, `src/atlas/agent/layout.py`,
    `tui/src/app.rs`. *Operator may defer:* touches the Python side of the
    protocol and the list payload shape; no `/open` action in this PR.
-4. **Running rows show an arguments summary** so parallel fetches are
-   distinguishable (item 5). Files: `tui/src/app.rs`,
+4. **(done) Running rows show an arguments summary** so parallel fetches are
+   distinguishable (item 6). Files: `tui/src/app.rs`,
    `tui/src/render/transcript.rs`. *Operator may defer the Python-side summary
    for satellite tools; the TUI fallback from `arguments` is the minimum.*
-5. **(done) tok/s only while streaming; spend labelled** (item 6). Files:
+5. **(done) tok/s only while streaming; spend labelled** (item 7). Files:
    `tui/src/app.rs` (`StreamThroughput::displayed`), `tui/src/render/status.rs`.
 
 ### After-capture reproduction
@@ -251,7 +287,6 @@ launch `uv run atlas` from a scratch workspace with a real key):
 
 ## Deferred (not in top 5)
 
-Tool progress events (bytes/files) need a protocol and backend change; backend
-cancel polling; approval-dialog rewrite; scrollback/alt-screen; thought caps;
+Item 1: tool progress events (bytes/files) and backend cancel polling need a protocol and backend change; approval-dialog rewrite; scrollback/alt-screen; thought caps;
 help overlay layout; blank-row spacing (cheap but visually invasive, bundle
 later).

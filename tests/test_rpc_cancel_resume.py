@@ -100,3 +100,15 @@ def test_cancel_persists_interrupted_flag_and_files_total(tmp_path: Path) -> Non
     )
     listing = next(e for e in events if e["type"] == "list")
     assert len(listing["files"]) == 40 and listing["files_total"] == 45
+
+
+def test_cancel_wordings_are_pinned() -> None:
+    """The Rust TUI keys its cancel flow on these exact strings (tui/src/app.rs)."""
+    import inspect
+
+    from atlas.agent import runtime
+    from atlas.agent.tools import BashTool
+
+    assert runtime._STOPPED_CANCELLED == "Stopped at your request."
+    assert 'error="cancelled by the user"' in inspect.getsource(runtime)
+    assert "Command cancelled\\n" in inspect.getsource(BashTool)

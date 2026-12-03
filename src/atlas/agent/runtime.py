@@ -1538,7 +1538,9 @@ def tool_summary(call: ToolCall) -> str:
 
 
 def _bbox_text(bbox: Any) -> str:
-    """Return ``west,south,east,north`` to 2 dp for a 4-number bbox, else an empty string."""
+    """Return ``west,south,east,north`` to 2 dp for a bbox dict or 4-number list, else ``""``."""
+    if isinstance(bbox, dict):
+        bbox = [bbox.get(k) for k in ("west", "south", "east", "north")]
     if (
         isinstance(bbox, list | tuple)
         and len(bbox) == 4

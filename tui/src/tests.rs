@@ -660,7 +660,7 @@ fn artifacts_list_shows_analysis_files_with_size_and_age() {
     );
     let screen = text_of(&render(&mut app, 140, 30).0);
     assert!(
-        screen.contains("figures/ndvi.png")
+        screen.contains("/ws/.atlas/analysis/figures/ndvi.png")
             && screen.contains("200 KB")
             && screen.contains("120 B")
             && screen.contains("d ago")
@@ -736,4 +736,46 @@ fn argument_summary_fallback_and_cancel_text_without_kind() {
 fn human_size_switches_to_mb_near_a_megabyte() {
     assert_eq!(super::app::human_size(1_048_500), "1.0 MB");
     assert_eq!(super::app::human_size(2048), "2 KB");
+}
+
+#[test]
+fn artifact_row_keeps_absolute_path_and_shortens_home() {
+    assert_eq!(
+        crate::app::tilde_path("/Users/u/ws/.atlas/analysis/a.png", Some("/Users/u")),
+        "~/ws/.atlas/analysis/a.png"
+    );
+    assert_eq!(
+        crate::app::tilde_path("/Users/uu/a.png", Some("/Users/u")),
+        "/Users/uu/a.png"
+    );
+    assert_eq!(crate::app::tilde_path("/ws/a.png", None), "/ws/a.png");
+}
+
+#[test]
+fn argument_summary_includes_bbox_dict_location() {
+    let args: serde_json::Value = serde_json::from_str(
+        r#"{"sources":["sentinel2"],"start_date":"2024-06-01","end_date":"2024-06-30","bbox":{"west":-118.5,"south":34.0,"east":-118.0,"north":34.5}}"#,
+    )
+    .unwrap();
+    let s = crate::app::argument_summary(Some(&args));
+    assert!(
+        s.contains("sentinel2") && s.contains("-118.50,34.00,-118.00,34.50"),
+        "{s}"
+    );
+}
+
+#[test]
+fn bash_cancel_result_marks_row_cancelled() {
+    let mut app = test_app();
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"b1","name":"bash","summary":"bash: sleep 120"}"#,
+    );
+    app.cancel_stage = 1;
+    feed(
+        &mut app,
+        r#"{"type":"step","call_id":"b1","name":"bash","summary":"bash: sleep 120","ok":true,"duration_ms":14400,"text":"Command cancelled\nstdout:\n\nstderr:\n"}"#,
+    );
+    let screen = text_of(&render(&mut app, 120, 24).0);
+    assert!(screen.contains("cancelled"), "{screen}");
 }
