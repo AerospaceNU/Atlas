@@ -1784,8 +1784,8 @@ def _compact(
     system digest so later turns keep edited and read files, commands, errors,
     assistant notes, and the plan. Every user request that is not a tool
     observation is protected. ``limit`` is the token trigger; None reads the
-    module constant ``MAX_CONTEXT_TOKENS`` at call time. Work toward ``target_fraction`` of it (default 80%;
-    the automatic trigger passes 55%).
+    module constant ``MAX_CONTEXT_TOKENS`` at call time. Work toward ``target_fraction`` of it
+    (default 80%; the automatic trigger passes 55%).
     """
     if limit is None:
         limit = MAX_CONTEXT_TOKENS
