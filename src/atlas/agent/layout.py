@@ -298,13 +298,15 @@ def list_analysis_files(workspace: Path, *, limit: int = 40) -> list[dict[str, o
         directory = base / sub
         if not directory.is_dir():
             continue
-        for path in directory.rglob("*"):
-            try:
-                if path.is_file() and not path.is_symlink():
-                    st = path.stat()
-                    rows.append((st.st_mtime, path, st.st_size))
-            except OSError:
-                continue
+        for root, _dirs, names in os.walk(directory, followlinks=False):
+            for name in names:
+                path = Path(root) / name
+                try:
+                    if path.is_file() and not path.is_symlink():
+                        st = path.stat()
+                        rows.append((st.st_mtime, path, st.st_size))
+                except OSError:
+                    continue
     rows.sort(key=lambda r: r[0], reverse=True)
     return [
         {"path": str(path.resolve()), "size": size, "mtime": mtime}

@@ -408,7 +408,8 @@ class AgentSession:
         for call in run.calls[recorded_calls:]:
             self._record_call(call, on_status)
         self.stopped_for_limit = run.stopped_for_limit
-        self.interrupted = False
+        # A user cancel leaves a pairing-valid history, so Ctrl+R may continue it.
+        self.interrupted = bool(run.cancelled)
         if self._analysis_open:
             self._analysis_steps.extend(successful_steps(run))
             self._analysis_response = run.response

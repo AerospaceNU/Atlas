@@ -167,9 +167,11 @@ pub fn is_cancel_notice(text: &str) -> bool {
         || text.starts_with("turn cancelled")
 }
 
+/// True when the backend's own error string says the user cancelled the call.
 fn mentions_cancel(d: &StepPayload) -> bool {
-    let low = |s: &str| s.to_lowercase().contains("cancel");
-    low(&d.text) || d.error.as_deref().is_some_and(low)
+    d.error
+        .as_deref()
+        .is_some_and(|e| e.to_lowercase().contains("cancelled by the user"))
 }
 
 /// Words the first Esc by what is running; never promises more than the tool class delivers.
@@ -323,10 +325,16 @@ impl ToolEntry {
                 s.push_str(" cancelled");
             } else if !d.ok {
                 s.push_str(" failed");
-                let first = d
-                    .error
-                    .as_deref()
-                    .and_then(|e| e.lines().map(str::trim).find(|l| !l.is_empty()));
+                let first = d.error.as_deref().and_then(|e| {
+                    let mut lines = e.lines().map(str::trim).filter(|l| !l.is_empty());
+                    let head = lines.next()?;
+                    // A header such as "Invalid arguments for x:" says nothing; use the detail.
+                    if head.ends_with(':') {
+                        lines.next().or(Some(head))
+                    } else {
+                        Some(head)
+                    }
+                });
                 if let Some(line) = first {
                     s.push_str(": ");
                     s.push_str(&clip_chars(line, 80));
@@ -459,7 +467,7 @@ impl StreamThroughput {
 
     /// Rate to show in the footer: only while a stream is live. A held rate
     /// from an earlier stream is stale during tool waits and idle, so hide it.
-    pub fn displayed(&self, _fallback: Option<f64>) -> (Option<f64>, bool) {
+    pub fn displayed(&self) -> (Option<f64>, bool) {
         match self.live_tps.filter(|t| t.is_finite() && *t > 0.0) {
             Some(live) => (Some(live), true),
             None => (None, false),
@@ -645,14 +653,21 @@ impl App {
         self.dirty = true;
     }
 
-    /// Removes trailing "cancelling..." style notices so one final notice replaces the stack.
+    /// Removes "cancelling..." style notices after the last user message, wherever they sit,
+    /// so one final notice replaces the stack even if a late tool row landed after them.
     pub fn drop_cancel_notices(&mut self) {
-        while matches!(
-            self.transcript.last(),
-            Some(TranscriptEntry::Notice { text, .. }) if is_cancel_notice(text)
-        ) {
-            self.transcript.pop();
-        }
+        let start = self
+            .transcript
+            .iter()
+            .rposition(|e| matches!(e, TranscriptEntry::User(_)))
+            .map_or(0, |i| i + 1);
+        let mut idx = 0;
+        self.transcript.retain(|e| {
+            let keep = idx < start
+                || !matches!(e, TranscriptEntry::Notice { text, .. } if is_cancel_notice(text));
+            idx += 1;
+            keep
+        });
     }
 
     fn note_or(&mut self, note: Option<String>, fallback: String, is_error: bool) {
@@ -737,8 +752,7 @@ impl App {
     }
 
     pub fn displayed_tps(&self) -> (Option<f64>, bool) {
-        self.throughput
-            .displayed(self.status_snapshot.tokens_per_second)
+        self.throughput.displayed()
     }
 
     pub fn reset_conversation(&mut self) {

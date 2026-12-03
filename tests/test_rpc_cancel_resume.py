@@ -1,0 +1,80 @@
+"""The cancel -> resume path and the artifacts ``files`` payload over the JSON-RPC server."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+from atlas.agent.artifacts import LocalArtifactStore
+from atlas.agent.contracts import ChatMessage, ModelResponse, ToolCall, ToolRegistry
+from atlas.agent.runtime import Agent
+from atlas.agent.session import AgentSession, serve
+
+
+class CancellingModel:
+    """Sets the session cancel flag during its first reply, then answers normally."""
+
+    def __init__(self) -> None:
+        self.session: AgentSession | None = None
+        self.calls = 0
+
+    def complete(self, messages: list[ChatMessage], tools: list[Any]) -> ModelResponse:
+        self.calls += 1
+        if self.calls == 1:
+            assert self.session is not None
+            self.session.cancel_event.set()
+            return ModelResponse(tool_calls=[ToolCall(id="c1", name="ls")])
+        return ModelResponse(content="resumed answer")
+
+
+def _session(tmp_path: Path, model: CancellingModel) -> AgentSession:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = LocalArtifactStore(tmp_path / "artifacts", read_root=workspace)
+    session = AgentSession(Agent(model, ToolRegistry(), store))
+    session.workspace = workspace
+    session.home = tmp_path / "home"
+    session.home.mkdir()
+    model.session = session
+    return session
+
+
+def _run(lines: list[str], session: AgentSession) -> list[dict[str, Any]]:
+    stdout = io.StringIO()
+    assert serve(session, io.StringIO("".join(f"{x}\n" for x in lines)), stdout) == 0
+    return [json.loads(x) for x in stdout.getvalue().splitlines()]
+
+
+def test_resume_after_user_cancel_emits_done_not_error(tmp_path: Path) -> None:
+    model = CancellingModel()
+    session = _session(tmp_path, model)
+    events = _run(
+        [
+            json.dumps({"type": "user", "text": "map the flood"}),
+            json.dumps({"type": "resume"}),
+            json.dumps({"type": "quit"}),
+        ],
+        session,
+    )
+    types = [e["type"] for e in events]
+    assert "error" not in types, events
+    assert types.count("done") == 2
+    assert model.calls == 2
+    assert session.messages[-1].content == "resumed answer"
+    tool_msgs = [m for m in session.messages if m.tool_call_id == "c1"]
+    assert len(tool_msgs) == 1
+
+
+def test_list_artifacts_includes_analysis_files(tmp_path: Path) -> None:
+    session = _session(tmp_path, CancellingModel())
+    figures = tmp_path / "workspace" / ".atlas" / "analysis" / "figures"
+    figures.mkdir(parents=True)
+    (figures / "ndvi.png").write_bytes(b"png")
+    events = _run(
+        [json.dumps({"type": "list", "kind": "artifacts"}), json.dumps({"type": "quit"})],
+        session,
+    )
+    listing = next(e for e in events if e["type"] == "list")
+    assert [Path(f["path"]).name for f in listing["files"]] == ["ndvi.png"]

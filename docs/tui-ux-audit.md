@@ -1,6 +1,6 @@
 # TUI UX audit
 
-Three live sessions drove the real Rust TUI (`uv run atlas`, tmux, 140x45 with one
+Three sessions drove the real Rust TUI (`uv run atlas`, tmux, 140x45 with one
 resize to 100x30, real OpenRouter key) through the tasks below. Captures are in
 `local/pr-evidence/tui-ux/before/` (gitignored; named `flood-NN`, `burn-NN`,
 `ndvi-NN`, `.txt`). Frictions seen in more than one task are merged and ranked by
@@ -61,7 +61,13 @@ kept. Backend (out of scope here): poll the cancel flag between download chunks.
 
 ### 3. Ctrl+R "resume" is a silent no-op after a user cancel (high, 3/3)
 
-**Status: fixed (top-5 fix 2).** `App::resumable` is set when a turn ends
+**Status: fixed (top-5 fix 2), TUI and backend.** The backend now accepts
+`resume` after a user cancel (`AgentSession._advance` sets `interrupted` from
+`run.cancelled`; the cancelled history is pairing-valid). Verified end to end
+through the JSON-RPC server with a ScriptedModel in
+`tests/test_rpc_cancel_resume.py`. The fix2 captures were taken against a fake
+backend; the Python path is covered by that test, not by a capture.
+`App::resumable` is set when a turn ends
 cancelled and cleared by the next done, error or new conversation;
 `App::can_resume` (limit stop or cancel) gates Ctrl+R in `input.rs` and the
 `Ctrl+R resume` footer hint in `render/status.rs`. Ctrl+R with nothing to resume
@@ -114,7 +120,10 @@ Fixed: `tool_summary` now gives `get_satellite_data` a source, date range and
 location summary, and `ToolEntry::collapsed_label` falls back to an argument
 summary when the summary is empty. Progress events remain deferred.
 
-### 6. Stale tok/s and unlabelled footer numbers (medium, 3/3) — FIXED (fix 5)
+### 6. Stale tok/s and unlabelled footer numbers (medium, 3/3) — PARTLY FIXED (fix 5)
+
+Fixed: stale tok/s. Deferred: the context-meter denominator (fixed 1M constant,
+so the bar stays near empty) and unlabelled spend.
 
 `StreamThroughput::displayed` (`tui/src/app.rs` ~L363) falls back to the last
 rate when not streaming, so `300 tok/s` sits in the footer for minutes during
