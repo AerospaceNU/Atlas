@@ -88,7 +88,7 @@ _COMPOSITES = {
     "falsecolor": ("nir", "red", "green"),
     "swir": ("swir22", "nir", "red"),
 }
-_CLOUDY = frozenset({"cloud", "cloud_shadow", "cirrus", "lowqual"})
+_CLOUDY = frozenset({"cloud", "cloud_shadow", "cirrus"})
 
 
 @dataclass(frozen=True)

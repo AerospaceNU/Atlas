@@ -7,6 +7,7 @@ from ``/PRODUCT/name`` to ``name`` for such files. Real products use the PRODUCT
 from __future__ import annotations
 
 import asyncio
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ pytest.importorskip("pyproj")
 N_SCAN, N_PIX = 30, 20
 FILL = np.float32(9.969209968386869e36)
 BOX = [0.0, 51.1, 0.5, 51.4]
+CLOUD = (slice(15, 20), slice(4, 9))
 
 PRODUCTS = {
     "sentinel-5p-l2-no2-offl": ("no2", "nitrogendioxide_tropospheric_column", "mol/m2", 5.0e-5),
@@ -46,7 +48,7 @@ def _swath_nc(path: Path, var: str, level: float, lat0: float = 51.0) -> bytes:
     values = (level * (1.0 + 0.01 * scan)).astype(np.float32)
     values[0, 0] = FILL
     qa = np.full((N_SCAN, N_PIX), 100, dtype=np.int8)  # NetCDF3 has no unsigned byte
-    qa[15:20, 4:9] = 30  # cloudy: below the 0.75 threshold
+    qa[CLOUD] = 30  # cloudy: below the 0.75 threshold
     nc = netcdf_file(str(path), "w")
     nc.createDimension("scanline", N_SCAN)
     nc.createDimension("ground_pixel", N_PIX)
@@ -127,10 +129,21 @@ def _pull(
     return scenes
 
 
-def _prepare(store: LocalArtifactStore, scenes: list[Scene], alias: str, name: str) -> Stack:
-    out: Any = PrepareStackTool().run(
-        {"scenes": [s.id for s in scenes], "bands": [alias], "bbox": BOX, "name": name}, store
-    )
+def _prepare(
+    store: LocalArtifactStore,
+    scenes: list[Scene],
+    alias: str,
+    name: str,
+    resolution: Any = "finest",
+) -> Stack:
+    args: dict[str, Any] = {
+        "scenes": [s.id for s in scenes],
+        "bands": [alias],
+        "bbox": BOX,
+        "name": name,
+        "resolution": resolution,
+    }
+    out: Any = PrepareStackTool().run(args, store)
     assert f"stack {name}" in out.text, out.text
     return Stack.open(name, store=store)
 
@@ -221,3 +234,48 @@ def test_two_orbits_on_one_date_mosaic(tmp_path: Path) -> None:
     )
     assert "stack no2_mosaic" in out.text, out.text
     assert np.isfinite(Stack.open("no2_mosaic", store=store).band("no2")).any()
+
+
+def test_coarse_target_flags_cell_with_any_low_quality_pixel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a cell-mean grid one low-quality source pixel flags its whole cell (not nearest)."""
+    monkeypatch.setattr(sys.modules[__name__], "CLOUD", (slice(15, 16), slice(8, 9)))
+    store = LocalArtifactStore(tmp_path / "ws")
+    scenes = _pull(store, tmp_path, "sentinel-5p-l2-no2-offl")
+    coarse = _prepare(store, scenes, "no2", "no2_coarse", resolution=12000)
+    flagged = coarse.plane("lowqual")
+    assert flagged.sum() >= 1
+    assert flagged.sum() < flagged.size // 2  # still a local flag, not the whole swath
+
+
+def test_new_qa_semantics_open_with_main_reader(tmp_path: Path) -> None:
+    """A stack from this branch keeps main's atlas.stack/1 QA vocabulary (reader compat)."""
+    import json
+
+    main_semantics = {
+        "nodata",
+        "saturated",
+        "topographic_shadow",
+        "cloud_shadow",
+        "vegetation",
+        "bare",
+        "water",
+        "unclassified",
+        "cloud",
+        "cirrus",
+        "snow",
+        "adjacent",
+        "outside_aoi",
+    }  # fmt: skip - copied from origin/main src/atlas/geo/stack.py SEMANTICS
+    from atlas.geo.stack import SEMANTICS
+
+    assert set(SEMANTICS) == main_semantics
+    store = LocalArtifactStore(tmp_path / "ws")
+    scenes = _pull(store, tmp_path, "sentinel-5p-l2-no2-offl")
+    _prepare(store, scenes, "no2", "no2_compat")
+    meta = json.loads((store.root / ".atlas/analysis/stacks/no2_compat/stack.json").read_text())
+    assert meta["schema"] == "atlas.stack/1"
+    qa = {q["name"]: q["semantic"] for q in meta["qa"]}
+    assert "lowqual" in qa
+    assert set(qa.values()) <= main_semantics

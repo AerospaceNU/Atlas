@@ -24,7 +24,7 @@ Stacks, figures, tables, exports and pulls persist across sessions: a new sessio
 inspect_stack(stack="latest") opens the newest stack.
 
 ## topic: masks
-Clouds and bad pixels are QA planes in the stack, never burned into the data. Valid pixels for areas: finite in the used layers AND none of nodata, saturated, cloud, cloud_shadow, cirrus, lowqual, outside_aoi. Snow, water and adjacent stay valid.
+Clouds and bad pixels are QA planes in the stack, never burned into the data. Valid pixels for areas: finite in the used layers AND none of nodata, saturated, cloud (lowqual planes are stored as cloud), cloud_shadow, cirrus, outside_aoi. Snow, water and adjacent stay valid.
 mask="clear" (default) applies that rule. mask="none" ignores QA. A list of semantics picks exactly those.
 mask_with=[stack ids] adds the QA planes of other stacks on the same grid, e.g. the product of cloud_mask.
 prepare_stack: qa="auto" builds planes from SCL, QA_PIXEL or Fmask; dilate_px=2 grows cloud, shadow and cirrus on Sentinel-2.
@@ -110,7 +110,7 @@ Orphan pixels and the 500 m tx grid are not used. Each scene is a 3 minute swath
 ## topic: tropomi
 Sentinel-5P TROPOMI L2 offline products via CDSE: cdse_sentinel5p_no2 (tropospheric NO2 column, alias no2, mol/m2), cdse_sentinel5p_ch4 (alias ch4, bias-corrected mixing ratio, ppb) and cdse_sentinel5p_co (alias co, total column, mol/m2). Needs CDSE_USERNAME and CDSE_PASSWORD. The CDSE catalog has no cloud filter and one ~100-650 MB NetCDF per orbit (global bbox), so pass a date range and limit. The offline archive lags real time by weeks.
 get_satellite_data(data_type="atmosphere", sources=["cdse_sentinel5p_no2"], assets=["no2"], download=true) fetches the whole orbit file; prepare_stack(scenes="last_pull", bands=["no2"], bbox=[w,s,e,n]) grids its PRODUCT/latitude+longitude pixels (5.5 x 3.5 km for NO2, ~7 km for CH4 and CO) onto a UTM grid: nearest within one source pixel for fine cells, else the mean of the pixels in the cell. Use a resolution of about 5000-7000 m; finer grids only repeat pixels. One scene is one orbit: scenes on different dates become layers no2@YYYYMMDD; several orbits on one date need merge="mosaic".
-The layer unit is mol/m2 (ch4: ppb); typical tropospheric NO2 is 1e-5 to 2e-4 mol/m2, polluted cities above 1e-4. qa_value is read from the same file: values at or below 0.75 become the lowqual QA plane (low retrieval quality, not only cloud; never burned into the data) and default masks (mask="clear") exclude them. 0.75 is NO2's own advice; for CH4 and CO it is a harness cutoff, not a per-product recommendation, and it can drop many cells (a live CO run lost 56%). Use mask=none to see unfiltered values. Do not average over a month without masking.
+The layer unit is mol/m2 (ch4: ppb); typical tropospheric NO2 is 1e-5 to 2e-4 mol/m2, polluted cities above 1e-4. qa_value is read from the same file: values at or below 0.75 become the lowqual QA plane (low retrieval quality, not only cloud; never burned into the data) and default masks (mask="clear") exclude them. 0.75 is NO2's own advice; for CH4 and CO it is a harness cutoff, not a per-product recommendation, and it can drop many cells (a live CO run lost 56%). On a target coarser than 1.5 source pixels a cell is flagged if any pixel in it is. Use mask=none to see unfiltered values. Do not average over a month without masking.
 For umol/m2 use band_math(expression="no2@20240601 * 1e6", unit="umol/m2", name=...). A bare layer name keeps mol/m2. Differences between dates stay in mol/m2.
 
 ## topic: smap

@@ -888,8 +888,58 @@ class _SwathBlock:
     nodata: float | None = None
 
 
+# Preset semantics that atlas.stack/1 readers of older versions do not know are stored under
+# the nearest one they accept ("cloud", so default masks still drop them); the plane NAME keeps
+# the real meaning (``lowqual``).
+_STACK_SEMANTIC = {"lowqual": "cloud"}
+
+
+def _binary_words(preset: str) -> tuple[Any, int, int] | None:
+    """Return ``(rule, flagged_word, clear_word)`` for a one-class QA preset, else None."""
+    from atlas.geo.chipmeta import QA_PRESETS
+
+    rules = QA_PRESETS.get(preset, {})
+    if len(rules) != 1:
+        return None
+    rule = next(iter(rules.values()))
+    values = [int(v) for v in rule["values"]]
+    if rule["kind"] == "bits":
+        return rule, 1 << min(values), 0
+    return rule, min(values), max(values) + 1
+
+
+def _swath_qa_mean(
+    var: Any, lat: Any, lon: Any, src: Source, ctx: _Ctx, words: tuple[Any, int, int]
+) -> tuple[Any, Any]:
+    """Grid a one-class QA word onto a coarse cell: flagged when ANY source pixel in it is.
+
+    The data is a cell mean, so a cell mixing flagged and clear pixels holds contaminated
+    values; the QA plane must say so instead of reading one nearest pixel.
+    """
+    from atlas.geo import swath
+    from atlas.geo.chipmeta import apply_rule
+
+    rule, flagged, clear = words
+    raw = np.asarray(var.data, dtype=np.float64)
+    ok = np.isfinite(raw)
+    if var.fill is not None:
+        ok &= raw != var.fill
+    hit = apply_rule(rule, np.where(ok, raw, 0).astype(np.uint32)) & ok
+    values = np.where(ok, hit.astype(np.float64), np.nan)
+    frac, covered, _ = swath.to_grid(
+        values, lat, lon, ctx.target, gsd_m=_swath_gsd(src), method="mean"
+    )
+    plane = np.where(np.nan_to_num(frac) > 0, flagged, clear).astype(np.float32)
+    plane[(~covered) | ~np.isfinite(frac)] = np.nan
+    return plane, covered
+
+
 def _read_swath_tile(src: Source, ctx: _Ctx, *, qa: bool) -> tuple[Any, Any, Any, Any]:
-    """Read a NetCDF swath variable and grid it onto the target (QA: nearest, words intact)."""
+    """Read a NetCDF swath variable and grid it onto the target.
+
+    QA words stay intact on the nearest path; on cell-mean (coarse) targets a one-class QA
+    plane is flagged where any contributing pixel is, matching the data binning.
+    """
     from atlas.geo import calibrate, swath, warp
 
     chip = src.chip
@@ -897,15 +947,21 @@ def _read_swath_tile(src: Source, ctx: _Ctx, *, qa: bool) -> tuple[Any, Any, Any
     var = swath.read_variable(src.path, chip.band.var_path, decode=not qa)
     same_file = src.geoloc is not None and src.geoloc == src.path
     lat, lon = _swath_geoloc(src, var.driver if same_file else None)
-    plane, covered, method = swath.to_grid(
-        var.data,
-        lat,
-        lon,
-        ctx.target,
-        gsd_m=_swath_gsd(src),
-        method="nearest" if qa else "auto",
-    )
-    if qa:
+    words = _binary_words(str(chip.qa_preset)) if qa else None
+    coarse = ctx.target.xres >= swath._MEAN_FROM_RATIO * _swath_gsd(src)
+    if qa and coarse and words is not None:
+        plane, covered = _swath_qa_mean(var, lat, lon, src, ctx, words)
+        method = "mean"
+    else:
+        plane, covered, method = swath.to_grid(
+            var.data,
+            lat,
+            lon,
+            ctx.target,
+            gsd_m=_swath_gsd(src),
+            method="nearest" if qa else "auto",
+        )
+    if qa and method != "mean":
         plane[(~covered) | ~np.isfinite(plane)] = np.nan
         plane[plane == (var.fill if var.fill is not None else np.nan)] = np.nan
     cal = calibrate.Calibration(
@@ -1160,11 +1216,12 @@ def _qa_for_date(
     preset = str(tiles[0].chip.qa_preset) if tiles[0].chip is not None else ""
     acc = _decode_strips(raw, preset, ctx, scratch, aoi_mask, len(out.files))
     total = int(aoi_mask.sum()) if aoi_mask is not None else raw.size
-    for semantic, plane in acc.items():
+    for flagged, plane in acc.items():
+        semantic = _STACK_SEMANTIC.get(flagged, flagged)
         if semantic not in CLEAR_EXCLUDE and not plane.seen:
             plane.path.unlink(missing_ok=True)
             continue
-        name = f"{semantic}@{date}" if multi and date else semantic
+        name = f"{flagged}@{date}" if multi and date else flagged
         fraction = plane.hits / total if total else 0.0
         target = scratch / f"qa-{len(out.files):03d}.npy"
         if plane.path != target:

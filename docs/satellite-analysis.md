@@ -60,10 +60,10 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   `latitude`, `longitude` and `qa_value`. The download is whole and its sidecar records
   all four variable paths. The swath reader is the one above; geolocation is read from
   the data file itself. `qa_value` (0-100) becomes the `lowqual` QA plane for values at or
-  below 75 (NO2's own advice; for CH4 and CO a harness cutoff, not a per-product recommendation), never burned into the data. The QA plane is gridded by nearest pixel even when the data is
-  cell-averaged, so use a resolution below about 1.5 source pixels when masking matters. Stacks
-  with a `lowqual` plane need this version or newer to open. The
-  catalog has no cloud filter and the offline archive lags weeks behind real time. The
+  below 75 (NO2's own advice; for CH4 and CO a harness cutoff, not a per-product recommendation), never burned into the data. On a coarse target (cells of 1.5 source pixels or more) a cell is flagged when any contributing
+  pixel is, matching the cell-mean data; finer targets use the nearest pixel. The plane is named
+  `lowqual` and stored with the existing `cloud` semantic, so older atlas.stack/1 readers open it
+  and default masks drop it. The catalog has no cloud filter and the offline archive lags weeks behind real time. The
   `tropomi` guide topic holds the call sequence.
 - **SMAP L3 passive soil moisture (HDF5, one file per day).** `smap_l3`
   (`SPL3SMP_E`, 9 km EASE-Grid 2.0; not yet verified against a real file, only fixtures) publishes the
