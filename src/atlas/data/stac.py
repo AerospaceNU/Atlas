@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
+import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, ClassVar, NamedTuple, Self
@@ -573,14 +575,113 @@ def _call_from_object(
     return _CursorCall("POST", url, dict(body))
 
 
-def _raster_calibration(raw: object) -> tuple[float | None, float | None]:
-    """Return scale and offset from the first ``raster:bands`` entry."""
-    if not isinstance(raw, list) or not raw:
-        return None, None
-    entry = raw[0]
-    if not isinstance(entry, dict):
-        return None, None
-    return _finite_float(entry.get("scale")), _finite_float(entry.get("offset"))
+_MISSING = object()
+_METRIC_EPSG = re.compile(r"^(?:EPSG:)?(32[67](?:0[1-9]|[1-5]\d|60)|269(?:0[1-9]|1\d|2[0-3]))$")
+
+_logger = logging.getLogger(__name__)
+
+
+def _band_entries(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the per-band dicts from ``raster:bands`` or STAC 1.1 ``bands``."""
+    for key in ("raster:bands", "bands"):
+        raw = spec.get(key)
+        if isinstance(raw, list):
+            entries = [entry for entry in raw if isinstance(entry, dict)]
+            if entries:
+                return entries
+    return []
+
+
+def _same(left: object, right: object) -> bool:
+    if (
+        isinstance(left, float)
+        and isinstance(right, float)
+        and math.isnan(left)
+        and math.isnan(right)
+    ):
+        return True
+    return left == right
+
+
+def _agreed(entries: list[dict[str, Any]], key: str, parse: Any, name: str, asset: str) -> Any:
+    """Return the value every band shares, or None when they differ.
+
+    A multi-band asset whose bands disagree has no single value, so none is
+    reported and the disagreement is logged rather than hidden.
+    """
+    values = [parse(entry[key]) if key in entry else _MISSING for entry in entries]
+    if not values:
+        return None
+    first = values[0]
+    if any(not _same(first, value) for value in values[1:]):
+        _logger.warning("asset %s: bands disagree on %s; leaving it unset", asset, name)
+        return None
+    return None if first is _MISSING else first
+
+
+def _nodata(raw: object) -> float | None:
+    if isinstance(raw, str) and raw.strip().lower() == "nan":
+        return math.nan
+    return _finite_float(raw)
+
+
+def _unit(raw: object) -> str | None:
+    return raw.strip() or None if isinstance(raw, str) else None
+
+
+def _positive(raw: object) -> float | None:
+    value = _finite_float(raw)
+    return value if value is not None and value > 0 else None
+
+
+def _raster_metadata(spec: dict[str, Any], asset: str) -> dict[str, Any]:
+    """Return scale, offset, nodata, unit and gsd_m for one STAC asset."""
+    entries = _band_entries(spec)
+    return {
+        "scale": _agreed(entries, "scale", _finite_float, "scale", asset),
+        "offset": _agreed(entries, "offset", _finite_float, "offset", asset),
+        "nodata": _agreed(entries, "nodata", _nodata, "nodata", asset),
+        "unit": _agreed(entries, "unit", _unit, "unit", asset),
+    }
+
+
+def _asset_gsd(spec: dict[str, Any], item_props: dict[str, Any], asset: str) -> float | None:
+    """Return the asset's resolution in metres.
+
+    Order: the asset's own ``gsd``, the bands' ``spatial_resolution``, then the
+    pixel size from ``proj:transform`` when the CRS is a known metric one. A
+    transform in degrees (EPSG:4326) is never read as metres.
+    """
+    own = _positive(spec.get("gsd"))
+    if own is not None:
+        return own
+    banded = _agreed(_band_entries(spec), "spatial_resolution", _positive, "resolution", asset)
+    if banded is not None:
+        return banded
+    transform = spec.get("proj:transform")
+    if not (isinstance(transform, list) and len(transform) >= 5):
+        return None
+    code = next(
+        (
+            spec.get(key, item_props.get(key))
+            for key in ("proj:code", "proj:epsg")
+            if spec.get(key, item_props.get(key)) is not None
+        ),
+        None,
+    )
+    if (
+        isinstance(code, bool)
+        or not isinstance(code, str | int)
+        or not _METRIC_EPSG.match(str(code))
+    ):
+        return None
+    width, height = (
+        _positive(abs(transform[0]) if _finite_float(transform[0]) is not None else None),
+        (_positive(abs(transform[4]) if _finite_float(transform[4]) is not None else None)),
+    )
+    if width is None or height is None or not math.isclose(width, height, rel_tol=1e-6):
+        return None
+    return width
 
 
 def _finite_float(raw: object) -> float | None:
@@ -636,14 +737,14 @@ def item_to_scene(
             if not isinstance(spec, dict) or not isinstance(spec.get("href"), str):
                 continue
             roles = spec.get("roles")
-            scale, offset = _raster_calibration(spec.get("raster:bands"))
+            raster = _raster_metadata(spec, str(name))
             asset = Asset.try_new(
                 href=_asset_href(spec),
                 media_type=spec.get("type") if isinstance(spec.get("type"), str) else None,
                 title=spec.get("title") if isinstance(spec.get("title"), str) else None,
                 roles=list(roles) if isinstance(roles, list) else [],
-                scale=scale,
-                offset=offset,
+                **raster,
+                gsd_m=_asset_gsd(spec, props, str(name)),
                 size_bytes=_file_size(spec.get("file:size")),
             )
             if asset is not None:

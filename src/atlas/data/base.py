@@ -938,9 +938,15 @@ class Asset(BaseModel):
     media_type: str | None = None
     title: str | None = None
     roles: list[str] = Field(default_factory=list)
-    # First ``raster:bands`` entry. None when the item does not publish one.
+    # From ``raster:bands`` (or STAC 1.1 ``bands``). None when the item does not
+    # publish one, or when the bands of a multi-band asset disagree.
     scale: float | None = None
     offset: float | None = None
+    # Stored value that means "no data". NaN is a valid nodata value.
+    nodata: float | None = None
+    unit: str | None = None
+    # Ground sample distance in metres, as the catalog or a metric CRS gives it.
+    gsd_m: float | None = Field(default=None, gt=0)
     # STAC ``file:size`` in bytes. None when the catalog did not report one.
     size_bytes: int | None = Field(default=None, ge=0)
 
