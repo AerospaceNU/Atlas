@@ -117,7 +117,7 @@ _NUDGE_EMPTY = (
 _DIGEST_EDIT_TOOLS = frozenset({"edit_file", "patch_file", "write_file", "apply_patch"})
 _NOTE_CHARS = 200
 _DIGEST_CAPS = {
-    "state": 12,
+    "state": 10,
     "stacks": 48,
     "edited": 24,
     "read": 24,
@@ -127,10 +127,13 @@ _DIGEST_CAPS = {
     "plan": 12,
 }
 # Scope arguments the model sets once and the work keeps relying on (area, period).
+_STATE_AREA_ARGUMENTS = frozenset({"bbox", "aoi"})
 _STATE_ARGUMENTS = frozenset(
-    {"bbox", "aoi", "polygon", "start_date", "end_date", "datetime", "date_range", "dates"}
+    {"datetime", "date_range", "dates", "data_type", "sources", "orbit", "collection"}
 )
-_STATE_VALUE_CHARS = 200
+_STATE_VALUE_CHARS = 120
+# Distinct values kept per scope key: a pre/post pair of windows needs at least two.
+_STATE_PER_KEY = 4
 # Real satellite tool arguments that reference an existing stack id.
 _STACK_ARGUMENTS = frozenset({"stack", "compare"})
 _STACK_LIST_ARGUMENTS = frozenset({"mask_with"})
@@ -139,8 +142,13 @@ _STACK_MAP_ARGUMENTS = frozenset({"inputs"})
 _STACK_PRODUCERS = frozenset(
     {"band_math", "classify", "change_detect", "composite", "prepare_stack"}
 )
-# Result headers: ``stack: <id>, N layer(s)`` (band_math) and ``stack <id>: ...`` (prepare_stack).
-_STACK_LINE_RE = re.compile(r"^stack:? '?([A-Za-z0-9_.\-]+)", re.MULTILINE)
+# Tools whose result headers name a stack: ``stack: <id>, N layer(s)`` (band_math) and
+# ``stack <id>: NxHxW`` (prepare_stack). Other tools (bash output) are never scanned.
+_STACK_RESULT_TOOLS = _STACK_PRODUCERS | frozenset({"inspect_stack"})
+_STACK_LINE_RE = re.compile(
+    r"^stack(?:: | )([A-Za-z0-9_.\-]+)(?: \(reused, unchanged\))?(?=, \d+ layer|: \d+x)",
+    re.MULTILINE,
+)
 
 # Tool calls in one assistant turn are independent, so they run concurrently.
 # The cap keeps a model that emits twenty calls from opening twenty shells.
@@ -1879,7 +1887,8 @@ def _collect_digest(
             continue
         read.extend(result.artifacts)
         read.extend(_saved_paths(result.text))
-        stacks.extend(_STACK_LINE_RE.findall(result.text))
+        if name in _STACK_RESULT_TOOLS:
+            stacks.extend(_STACK_LINE_RE.findall(result.text))
         command = _command_summary(current_call, result.text, name)
         if command:
             commands.append(command)
@@ -1888,8 +1897,7 @@ def _collect_digest(
     edited, read, commands, errors, notes = (
         [_one_line(value) for value in values] for values in (edited, read, commands, errors, notes)
     )
-    latest = {line.split("=", 1)[0]: line for line in (_one_line(v) for v in state)}
-    digest.state = list(latest.values())[-_DIGEST_CAPS["state"] :]
+    digest.state = _merge_state([], [_one_line(v) for v in state])
     digest.stacks = _unique(stacks)[-_DIGEST_CAPS["stacks"] :]
     digest.edited = _unique(edited)[-_DIGEST_CAPS["edited"] :]
     digest.read = [path for path in _unique(read) if path not in digest.edited]
@@ -1905,20 +1913,69 @@ def _add_state_arguments(
 ) -> None:
     """Collect scope arguments (area, dates) and stack ids from one tool call.
 
-    Stack ids of a failed call are skipped: the stack may never have been written.
+    A failed call is skipped entirely: its scope or stack may never have been used.
     """
+    if failed:
+        return
+    state.extend(_scope_lines(tool_call.arguments))
     for key, value in tool_call.arguments.items():
-        if key in _STATE_ARGUMENTS and value not in (None, "", []):
-            text = f"{key}={json.dumps(value, separators=(',', ':'))}"
-            state.append(text[:_STATE_VALUE_CHARS])
-        if failed:
-            continue
         if key in _STACK_ARGUMENTS or (key == "name" and tool_call.name in _STACK_PRODUCERS):
             stacks.extend(_stack_ids(value))
         elif key in _STACK_LIST_ARGUMENTS and isinstance(value, list):
             stacks.extend(i for item in value for i in _stack_ids(item))
         elif key in _STACK_MAP_ARGUMENTS and isinstance(value, dict):
             stacks.extend(i for item in value.values() for i in _stack_ids(item))
+
+
+def _compact_json(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"))
+
+
+def _scope_lines(arguments: dict[str, Any]) -> list[str]:
+    """Return ``key=value`` scope lines (area, period, sensor) for one call's arguments."""
+    lines: list[str] = []
+    for key in sorted(_STATE_AREA_ARGUMENTS & arguments.keys()):
+        if arguments[key] not in (None, "", []):
+            lines.append(f"area={_compact_json(arguments[key])}")
+    polygon = arguments.get("polygon")
+    if isinstance(polygon, list) and polygon:
+        lines.append(f"area={_polygon_summary(polygon)}")
+    if arguments.get("latitude") is not None and arguments.get("longitude") is not None:
+        radius = arguments.get("radius_km")
+        lines.append(
+            f"area=point lat={arguments['latitude']} lon={arguments['longitude']}"
+            + (f" radius_km={radius}" if radius is not None else "")
+        )
+    start, end = arguments.get("start_date"), arguments.get("end_date")
+    if start or end:
+        lines.append(f"window={start or '?'}..{end or '?'}")
+    for key in sorted(_STATE_ARGUMENTS & arguments.keys()):
+        if arguments[key] not in (None, "", []):
+            lines.append(f"{key}={_compact_json(arguments[key])}")
+    return [line[:_STATE_VALUE_CHARS] for line in lines]
+
+
+def _polygon_summary(polygon: list[Any]) -> str:
+    """Return a polygon as its envelope and vertex count; never a cut-off ring."""
+    points = [p for p in polygon if isinstance(p, list) and len(p) >= 2]
+    if not points:
+        return _compact_json(polygon)[:_STATE_VALUE_CHARS]
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    return f"polygon bbox=[{min(xs)},{min(ys)},{max(xs)},{max(ys)}] vertices={len(points)}"
+
+
+def _merge_state(existing: Sequence[str], new: Sequence[str]) -> list[str]:
+    """Keep the newest distinct values per scope key, newest last, within the state cap."""
+    by_key: dict[str, list[str]] = {}
+    for line in [*existing, *new]:
+        values = by_key.setdefault(line.split("=", 1)[0], [])
+        if line in values:
+            values.remove(line)
+        values.append(line)
+    kept = {line for values in by_key.values() for line in values[-_STATE_PER_KEY:]}
+    ordered = _unique([*existing, *new])
+    return [line for line in ordered if line in kept][-_DIGEST_CAPS["state"] :]
 
 
 def _stack_ids(value: Any) -> list[str]:
@@ -2060,9 +2117,7 @@ def _merge_digest(existing: _Digest, new: _Digest) -> _Digest:
             merged.plan = list(new.plan or existing.plan)
             continue
         if name == "state":
-            # One live value per argument: the newest call wins.
-            latest = {line.split("=", 1)[0]: line for line in [*existing.state, *new.state]}
-            merged.state = list(latest.values())[-limit:]
+            merged.state = _merge_state(existing.state, new.state)
             continue
         combined = _unique([*getattr(existing, name), *getattr(new, name)])
         setattr(merged, name, combined[-limit:])
@@ -2089,7 +2144,9 @@ def _trim_digest(digest: _Digest) -> None:
         ]
         largest = max(groups, key=len)
         if not largest:
-            return
+            if not digest.state:
+                return
+            largest = digest.state
         largest.pop(0)
 
 

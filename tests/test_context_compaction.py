@@ -521,7 +521,7 @@ def test_digest_stacks_skip_failed_calls_and_keep_polygon_scope() -> None:
     ]
     digest = runtime._collect_digest(messages, list(range(len(messages))), None)
     assert "broken" not in digest.stacks
-    assert any(line.startswith("polygon=") for line in digest.state)
+    assert any("polygon bbox=" in line for line in digest.state)
 
 
 def test_digest_state_keeps_scope_after_many_date_changes_in_one_batch() -> None:
@@ -531,6 +531,6 @@ def test_digest_state_keeps_scope_after_many_date_changes_in_one_batch() -> None
             f"d{i}", "get_satellite_data", {"start_date": f"2024-01-{i + 1:02d}"}, "{}"
         )
     digest = runtime._collect_digest(messages, list(range(len(messages))), None)
-    assert any(line.startswith("bbox=") for line in digest.state)
-    assert sum(line.startswith("start_date=") for line in digest.state) == 1
+    assert any(line.startswith("area=") for line in digest.state)
+    assert sum(line.startswith("window=") for line in digest.state) == runtime._STATE_PER_KEY
     assert "2024-01-15" in " ".join(digest.state)

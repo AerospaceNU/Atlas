@@ -45,6 +45,13 @@ from atlas.agent.tools.todo import UpdatePlanTool
 AOI = [-95.80, 29.50, -95.10, 30.10]
 START_DATE = "2024-08-20"
 END_DATE = "2024-09-10"
+PRE_END = "2024-08-27"
+POST_START = "2024-09-01"
+# The last pull uses its own window so the earlier windows are only kept by the digest.
+SAR_START = "2024-09-12"
+SAR_END = "2024-09-15"
+POINT = (29.76, -95.37)
+WINDOW_DATES = (START_DATE, PRE_END, POST_START, END_DATE, SAR_START, SAR_END)
 BASE_STACKS = ["s2_houston_pre", "s2_houston_post", "s1_houston_vv"]
 PLAN_STEPS = [
     "Pull Sentinel-2 and Sentinel-1 scenes",
@@ -56,6 +63,7 @@ PLAN_STEPS = [
     "Render maps and export GeoTIFF",
     "Write the summary",
 ]
+STACK_WRITERS = frozenset({"prepare_stack", "band_math"})
 DEFAULT_LIMIT_TOKENS = 20_000
 DEFAULT_TOOL_CALLS = 172
 SYSTEM_PROMPT = (
@@ -112,9 +120,10 @@ class _ScriptedTool(Tool):
         if outcome.error:
             self._state.last_error = outcome.error_code or ""
             raise ValueError(outcome.text)
-        for stack in re.findall(r"^stack:? '?([A-Za-z0-9_.\-]+)", outcome.text, re.MULTILINE):
-            if stack not in self._state.stacks:
-                self._state.stacks.append(stack)
+        # Expected stacks come from the script's own definition, not from parsing results.
+        written = outcome.arguments.get("name") if outcome.tool in STACK_WRITERS else None
+        if written and written not in self._state.stacks:
+            self._state.stacks.append(written)
         return ToolResult(text=outcome.text)
 
 
@@ -172,15 +181,19 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
         [("sentinel-2-l2a", "pre"), ("sentinel-2-l2a", "post"), ("sentinel-1-rtc", "vv")]
     ):
         rid = next_run()
-        window = (START_DATE, "2024-08-27") if sensor == "pre" else ("2024-09-01", END_DATE)
+        window = {
+            "pre": (START_DATE, PRE_END),
+            "post": (POST_START, END_DATE),
+            "vv": (SAR_START, SAR_END),
+        }[sensor]
         out.append(
             Outcome(
                 "get_satellite_data",
                 {
                     "collection": collection,
                     "bbox": AOI,
-                    "start_date": window[0] if sensor != "vv" else START_DATE,
-                    "end_date": window[1] if sensor != "vv" else END_DATE,
+                    "start_date": window[0],
+                    "end_date": window[1],
                 },
                 f"pulled {4 + index} scenes for {collection}\n"
                 f"saved under .atlas/data/{collection}/houston_{sensor}/\n"
@@ -188,6 +201,22 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
                 run_id=rid,
             )
         )
+    rid = next_run()
+    out.append(
+        Outcome(
+            "get_satellite_data",
+            {
+                "data_type": "optical",
+                "latitude": POINT[0],
+                "longitude": POINT[1],
+                "radius_km": 5,
+                "start_date": POST_START,
+                "end_date": END_DATE,
+            },
+            f"pulled 2 scenes near point\nsaved under .atlas/data/point_houston/\nrun: {rid}",
+            run_id=rid,
+        )
+    )
     out.append(plan(1))
     for stack in BASE_STACKS:
         rid = next_run()
@@ -331,10 +360,17 @@ class ScriptedSessionModel:
         self.tokens: list[int] = []
         self.compact_before: list[int] = []
         self.expected: list[dict[str, str]] = []
-        self._plan = ""
+        self.final_messages: list[ChatMessage] = []
+        self.digest_peak = 0
 
     def complete(self, messages: list[ChatMessage], tools: list[ToolDefinition]) -> ModelResponse:
         index = len(self.requests)
+        self.final_messages = list(messages)
+        self.digest_peak = max(
+            self.digest_peak,
+            *(len(m.content or "") for m in digest_messages(messages)),
+            0,
+        )
         self.requests.append([m.model_dump_json() for m in messages])
         self.texts.append(_request_text(messages))
         self.tokens.append(runtime._estimate_tokens(messages))
@@ -373,7 +409,8 @@ def _facts(expected: dict[str, str]) -> dict[str, tuple[str, ...]]:
         "stack_ids": stacks,
         "latest_run": (f"run: {expected['latest_run']}",) if expected["latest_run"] else (),
         "aoi": (",".join(f"{v:g}" for v in AOI),),
-        "date_range": (START_DATE, END_DATE),
+        "date_range": WINDOW_DATES,
+        "point": (str(POINT[0]), str(POINT[1])),
         "plan_step": (expected["plan_step"],) if expected["plan_step"] else (),
         "last_error": (expected["last_error"],) if expected["last_error"] else (),
     }
@@ -387,6 +424,24 @@ def score_retention(text: str, expected: dict[str, str]) -> dict[str, bool]:
         for name, needles in _facts(expected).items()
         if needles
     }
+
+
+def prefix_stability(requests: list[list[str]], compact_at: list[int]) -> tuple[float, int]:
+    """Return the fraction of consecutive request pairs (not across a compaction) that agree.
+
+    A pair is stable when the later request starts with the earlier one byte for byte. The
+    metric only guards against per-round rewriting of old messages: history is append-only
+    between compactions, so it is 1.0 by construction today.
+    """
+    skip = set(compact_at)
+    pairs = [k for k in range(len(requests) - 1) if (k + 1) not in skip]
+    stable = sum(1 for k in pairs if requests[k + 1][: len(requests[k])] == requests[k])
+    return (stable / len(pairs) if pairs else 1.0), len(pairs)
+
+
+def digest_messages(messages: list[ChatMessage]) -> list[ChatMessage]:
+    """Return the rolling context digest messages of a request."""
+    return [m for m in messages if (m.content or "").startswith(runtime._DIGEST_HEADER)]
 
 
 def _percentile(values: list[int], fraction: float) -> int:
@@ -465,8 +520,8 @@ def run_eval(
                 "missing": sorted(name for name, ok in facts.items() if not ok),
             }
         )
-    pairs = [k for k in range(len(requests) - 1) if (k + 1) not in set(compact_at)]
-    stable = sum(1 for k in pairs if requests[k + 1][: len(requests[k])] == requests[k])
+    stability, pair_count = prefix_stability(requests, compact_at)
+    digest_chars = model.digest_peak
     return {
         "tool_calls": sum(1 for s in run.steps),
         "requests": len(requests),
@@ -480,8 +535,9 @@ def run_eval(
         else 0.0,
         "median_tokens": statistics.median(model.tokens),
         "p95_tokens": _percentile(model.tokens, 0.95),
-        "stability": stable / len(pairs) if pairs else 1.0,
-        "stability_pairs": len(pairs),
+        "stability": stability,
+        "stability_pairs": pair_count,
+        "digest_chars": digest_chars,
         "stopped_for_context": run.stopped_for_context,
         "final_response": run.response,
     }
