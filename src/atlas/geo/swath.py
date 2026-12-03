@@ -57,6 +57,18 @@ def _candidates(var: str) -> list[str]:
     return [var] if leaf == var else [var, leaf]
 
 
+def _open_strings(path: Path, var: str) -> list[str]:
+    """GDAL dataset names to try: NetCDF driver by name and leaf, then the HDF5 driver.
+
+    SMAP files are plain HDF5, not always netCDF-conformant, so the HDF5 driver (which wants
+    ``//group/name``) is the fallback when the NetCDF driver refuses a variable.
+    """
+    names = [f'NETCDF:"{path}":{name}' for name in _candidates(var)]
+    if "/" in var:
+        names.append(f'HDF5:"{path}":/{var if var.startswith("/") else "/" + var}')
+    return names
+
+
 def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
     """Read one variable of a NetCDF file.
 
@@ -77,9 +89,9 @@ def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # NetCDF swaths carry no geotransform by design
         error: Exception | None = None
-        for name in _candidates(var):
+        for name in _open_strings(path, var):
             try:
-                with rio.open(f'NETCDF:"{path}":{name}') as ds:
+                with rio.open(name) as ds:
                     raw = ds.read(1)
                     scale = float(ds.scales[0]) if ds.scales and ds.scales[0] is not None else 1.0
                     offset = (

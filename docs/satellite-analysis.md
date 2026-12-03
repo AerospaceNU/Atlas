@@ -60,6 +60,14 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   below 75 (the product's own "discard" advice), never burned into the data. The
   catalog has no cloud filter and the offline archive lags weeks behind real time. The
   `tropomi` guide topic holds the call sequence.
+- **SMAP L3 passive soil moisture (HDF5, one file per day).** `smap_l3`
+  (`SPL3SMP_E`, 9 km EASE-Grid 2.0; the 36 km `SPL3SMP` has a profile too) publishes the
+  file under a granule-named `gov/...` https asset (the `s3_` twin needs AWS access and is
+  skipped); the profile finds it by glob and the alias is `soil_moisture` (`sm`). The AM
+  group (06:00 descending) supplies `soil_moisture` (`m3/m3`, quantity
+  `volumetric_fraction`), the 2D `latitude`/`longitude`, and `retrieval_qual_flag`, whose
+  bit 0 (retrieval not recommended) becomes the `cloud` QA plane, never burned into the
+  data. Needs `EARTHDATA_TOKEN`. The `smap` guide topic holds the call sequence.
 - **Valid pixels.** `valid("clear")` is finite in the used layers and none of
   nodata, saturated, cloud, cloud_shadow, cirrus, outside_aoi in this stack's
   planes or in `mask_with` stacks. Snow, water and adjacent stay valid.
