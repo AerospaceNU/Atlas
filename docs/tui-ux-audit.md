@@ -95,7 +95,7 @@ Status: fixed. The list payload gains an optional `files` array (additive;
 `items` unchanged) from `layout.list_analysis_files`; the TUI renders path, size
 and age. No `/open`. Captures: `fix3-before.txt`, `fix3-after.txt`.
 
-### 5. Running tool rows carry no arguments; parallel rows are indistinguishable (high, 3/3; critical for ndvi)
+### 5. Running tool rows carry no arguments; parallel rows are indistinguishable (high, 3/3; critical for ndvi) — FIXED (fix 4)
 
 Two parallel `Fetch satellite data… 1m06s` rows are identical. The summary
 shown is whatever Python sends in `tool_start`; for satellite tools it is empty,
@@ -109,6 +109,10 @@ Files: `tui/src/app.rs` (`ToolEntry::collapsed_label`, `clean_tool_summary`),
 Fix (TUI-only part): when the summary is empty, derive a short one from
 `arguments` (source, date range, stack id, scene tail). Real progress events
 are a larger protocol change (see Deferred).
+
+Fixed: `tool_summary` now gives `get_satellite_data` a source, date range and
+location summary, and `ToolEntry::collapsed_label` falls back to an argument
+summary when the summary is empty. Progress events remain deferred.
 
 ### 6. Stale tok/s and unlabelled footer numbers (medium, 3/3)
 
