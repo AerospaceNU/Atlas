@@ -508,7 +508,7 @@ def _chip_grid(src: Source) -> Grid:
     return Grid(f"EPSG:{r.epsg}", (t[0], t[1], t[2], t[3], t[4], t[5]), r.width, r.height)
 
 
-def _swath_geoloc(src: Source) -> tuple[Any, Any]:
+def _swath_geoloc(src: Source, driver: str | None = None) -> tuple[Any, Any]:
     from atlas.geo import swath
 
     chip = src.chip
@@ -523,7 +523,7 @@ def _swath_geoloc(src: Source) -> tuple[Any, Any]:
         raise StackError(
             fix(f"sidecar of {src.geoloc.name} lacks latitude/longitude names.", "re-pull it")
         )
-    return swath.read_geolocation(src.geoloc, names[0], names[1])
+    return swath.read_geolocation(src.geoloc, names[0], names[1], driver=driver)
 
 
 def _swath_gsd(src: Source) -> float:
@@ -971,7 +971,8 @@ def _read_swath_tile(src: Source, ctx: _Ctx, *, qa: bool) -> tuple[Any, Any, Any
     chip = src.chip
     assert chip is not None and chip.band.var_path is not None
     var = swath.read_variable(src.path, chip.band.var_path, decode=not qa)
-    lat, lon = _swath_geoloc(src)
+    same_file = src.geoloc is not None and src.geoloc == src.path
+    lat, lon = _swath_geoloc(src, var.driver if same_file else None)
     words = _qa_words(str(chip.qa_preset)) if qa else None
     coarse = swath.is_coarse(ctx.target, _swath_gsd(src))
     if qa and coarse and words is not None:

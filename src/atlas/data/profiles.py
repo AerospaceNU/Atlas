@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from fnmatch import fnmatchcase
 from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -77,12 +78,14 @@ class BandProfile(_Frozen):
     geoloc_vars: tuple[str, str] | None = None
     qa_var: str | None = None
     qa_var_preset: str | None = None
+    key_glob: str | None = None
     """Swath products: ``var_path`` names the variable inside a NetCDF file whose pixels are
     located by 2D latitude/longitude variables. A data band names the alias of its geolocation
     band (``geoloc_alias``); that band lists the ``(latitude, longitude)`` variables. When
     geolocation and quality sit in the same file as the data (TROPOMI), the data band lists
     ``geoloc_vars`` itself and ``qa_var`` names the quality variable decoded by
-    ``qa_var_preset``."""
+    ``qa_var_preset``. ``key_glob`` matches asset keys that embed a granule name or date (NSIDC
+    SMAP), tried after the exact ``keys``."""
 
 
 class CollectionProfile(_Frozen):
@@ -299,8 +302,44 @@ def _s5p(
     )
 
 
+_SMAP_AM: Final = "/Soil_Moisture_Retrieval_Data_AM"
+_SMAP_COLLECTIONS: Final = (
+    # collection, label, native pixel (m)
+    ("SPL3SMP_E_006", "SMAP L3 passive soil moisture, enhanced 9 km (AM)", 9000.0),
+)
+
+
+def _smap(collection: str, label: str, gsd: float) -> tuple[str, CollectionProfile]:
+    """One SMAP L3 passive product: one HDF5 per day on an EASE-Grid 2.0 with 2D lat/lon.
+
+    The data, ``latitude``, ``longitude`` and ``retrieval_qual_flag`` all sit in the AM
+    (06:00 descending) group of that file. NSIDC asset keys embed the granule name, so the
+    https asset is found by glob; the ``s3_`` twin needs AWS credentials and is skipped.
+    """
+    band = BandProfile(
+        alias="soil_moisture",
+        keys=(),
+        key_glob="gov/*/SMAP/SPL3SMP*",
+        source_band="soil_moisture",
+        gsd_m=gsd,
+        kind="continuous",
+        unit="m3/m3",
+        var_path=f"{_SMAP_AM}/soil_moisture",
+        geoloc_vars=(f"{_SMAP_AM}/latitude", f"{_SMAP_AM}/longitude"),
+        qa_var=f"{_SMAP_AM}/retrieval_qual_flag",
+        qa_var_preset="smap-retrieval-qual",
+    )
+    return collection, CollectionProfile(
+        collection=collection,
+        label=label,
+        bands=(band,),
+        extra_aliases={"sm": "soil_moisture", "qa": "soil_moisture"},
+    )
+
+
 PROFILES: Final[Mapping[str, CollectionProfile]] = {
     **dict(_s5p(*row) for row in _S5P_COLLECTIONS),
+    **dict(_smap(*row) for row in _SMAP_COLLECTIONS),
     "sentinel-3-sl-2-lst-ntc": CollectionProfile(
         collection="sentinel-3-sl-2-lst-ntc",
         label="Sentinel-3 SLSTR L2 land surface temperature (NTC)",
@@ -354,8 +393,15 @@ def profile_for(scene: Scene) -> CollectionProfile | None:
     return PROFILES.get(scene.collection)
 
 
+def _key_matches(band: BandProfile, key: str) -> bool:
+    return key in band.keys or (band.key_glob is not None and fnmatchcase(key, band.key_glob))
+
+
 def _pick_key(scene: Scene, band: BandProfile) -> str | None:
-    return next((k for k in band.keys if k in scene.assets), None)
+    exact = next((k for k in band.keys if k in scene.assets), None)
+    if exact is not None or band.key_glob is None:
+        return exact
+    return next((k for k in sorted(scene.assets) if fnmatchcase(k, band.key_glob)), None)
 
 
 def _literal_key(scene: Scene, name: str) -> str | None:
@@ -388,7 +434,7 @@ def resolve_asset(scene: Scene, name: str) -> ResolvedAsset:
     literal = _literal_key(scene, name.strip())
     if literal is not None:
         bands = profile.bands if profile is not None else ()
-        found = next((b for b in bands if literal in b.keys), None)
+        found = next((b for b in bands if _key_matches(b, literal)), None)
         alias = found.alias if found is not None else None
         return ResolvedAsset(key=literal, asset=scene.assets[literal], alias=alias, band=found)
     raise AssetNotFound(_not_found_message(scene, name))
@@ -503,7 +549,7 @@ def calibration_for(scene: Scene, key: str) -> CalibrationRule | None:
     asset = scene.assets.get(key)
     if profile is None or asset is None:
         return None
-    band = next((b for b in profile.bands if key in b.keys), None)
+    band = next((b for b in profile.bands if _key_matches(b, key)), None)
     if band is None:
         return None
     collection = profile.collection
