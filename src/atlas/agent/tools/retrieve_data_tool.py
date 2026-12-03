@@ -18,6 +18,7 @@ from atlas.agent.contracts import Tool, ToolDefinition, ToolResult
 from atlas.agent.layout import project_data_dir
 from atlas.cli.download import DownloadOutcome, DownloadReport, download_assets
 from atlas.cli.estimate import estimate_pull, render_pull_estimate
+from atlas.cli.indexing import PullIndexSummary, index_pull
 from atlas.compile import SceneCatalog, SourceScenes, aggregate
 from atlas.compile.select import (
     Period,
@@ -122,47 +123,57 @@ class GetDataToolInput(BaseModel):
 
     def lat_long_to_bbox(self) -> BBox:
         """Converts a latitude + longitude point + radius_km into bounding box coordinates."""
-        if self.bbox:
-            return self.bbox  # we already are using the bounding box, so return it
-
-        # check_location guarantees both are set when there is no bbox; this tells mypy
-        assert self.latitude is not None and self.longitude is not None
-
-        lat_padding = (
-            self.radius_km / 111.32
-        )  # one degree of latitude is approximately 111.32 km, so we can use that to convert the radius in km to degrees of latitude
-        south = max(-90.0, self.latitude - lat_padding)
-        north = min(90.0, self.latitude + lat_padding)
-
-        # A radius that reaches a pole covers every longitude. Near a pole, the
-        # approximate longitude padding can also span the entire globe.
-        reaches_pole = self.latitude - lat_padding <= -90.0 or self.latitude + lat_padding >= 90.0
-        if reaches_pole:
-            west, east = -180.0, 180.0
-        else:
-            long_padding = lat_padding / cos(radians(self.latitude))
-            if long_padding >= 180.0:
-                west, east = -180.0, 180.0
-            else:
-                west_edge = self.longitude - long_padding
-                east_edge = self.longitude + long_padding
-
-                # Preserve exact ±180° edges and wrap only values beyond them.
-                west = (
-                    (west_edge + 180.0) % 360.0 - 180.0
-                    if west_edge < -180.0 or west_edge > 180.0
-                    else west_edge
-                )
-                east = (
-                    (east_edge + 180.0) % 360.0 - 180.0
-                    if east_edge < -180.0 or east_edge > 180.0
-                    else east_edge
-                )
-
-        return BBox(west=west, south=south, east=east, north=north)
+        return area_to_bbox(self.latitude, self.longitude, self.radius_km, self.bbox)
 
 
 # helpers
+
+
+def area_to_bbox(
+    latitude: float | None, longitude: float | None, radius_km: float, bbox: BBox | None
+) -> BBox:
+    """The bbox itself, or a square of half-width ``radius_km`` around the point.
+
+    Shared by the agent tools that take a place as a point or as a bbox.
+    """
+    if bbox:
+        return bbox  # we already are using the bounding box, so return it
+
+    if latitude is None or longitude is None:
+        raise ValueError("give latitude and longitude, or a bbox")
+
+    lat_padding = (
+        radius_km / 111.32
+    )  # one degree of latitude is approximately 111.32 km, so we can use that to convert the radius in km to degrees of latitude
+    south = max(-90.0, latitude - lat_padding)
+    north = min(90.0, latitude + lat_padding)
+
+    # A radius that reaches a pole covers every longitude. Near a pole, the
+    # approximate longitude padding can also span the entire globe.
+    reaches_pole = latitude - lat_padding <= -90.0 or latitude + lat_padding >= 90.0
+    if reaches_pole:
+        west, east = -180.0, 180.0
+    else:
+        long_padding = lat_padding / cos(radians(latitude))
+        if long_padding >= 180.0:
+            west, east = -180.0, 180.0
+        else:
+            west_edge = longitude - long_padding
+            east_edge = longitude + long_padding
+
+            # Preserve exact ±180° edges and wrap only values beyond them.
+            west = (
+                (west_edge + 180.0) % 360.0 - 180.0
+                if west_edge < -180.0 or west_edge > 180.0
+                else west_edge
+            )
+            east = (
+                (east_edge + 180.0) % 360.0 - 180.0
+                if east_edge < -180.0 or east_edge > 180.0
+                else east_edge
+            )
+
+    return BBox(west=west, south=south, east=east, north=north)
 
 
 def _asset_rows(scene: Scene, names: Sequence[str]) -> list[tuple[str, str, float | None, bool]]:
@@ -272,12 +283,13 @@ def _cloud_text(scene: Scene) -> str:
     return "n/a" if scene.cloud_cover is None else f"{scene.cloud_cover:.0f}%"
 
 
-def _scene_line(source: str, scene: Scene) -> str:
+def _scene_line(source: str, scene: Scene, indexed: PullIndexSummary | None = None) -> str:
     line = f"  {source} {scene.id} {scene.datetime:%Y-%m-%d} cloud {_cloud_text(scene)}"
     rel, state = orbit_of(scene)
     if rel is not None or state is not None:
         line += f" orbit {rel or '?'} {_ORBIT_STATE.get(state or '', state or '?')}"
-    return line
+    index_id = indexed.index_id(source, scene.id) if indexed is not None else None
+    return f"{line} {index_id}" if index_id else line
 
 
 def _digest(source: str, scenes: Sequence[Scene]) -> str:
@@ -292,15 +304,22 @@ def _digest(source: str, scenes: Sequence[Scene]) -> str:
     return f"  {source} by year: " + "; ".join(parts)
 
 
-def _scene_lines(src: SourceScenes) -> list[str]:
+def _scene_lines(src: SourceScenes, indexed: PullIndexSummary | None = None) -> list[str]:
     if len(src.scenes) <= LISTED_PER_SOURCE:
-        return [_scene_line(src.source, s) for s in src.scenes]
+        return [_scene_line(src.source, s, indexed) for s in src.scenes]
     clearest = sort_clearest(src.scenes)[:LISTED_PER_SOURCE]
     return [
         _digest(src.source, src.scenes),
         f"  {src.source} {LISTED_PER_SOURCE} clearest of {len(src.scenes)}:",
-        *[_scene_line(src.source, s) for s in clearest],
+        *[_scene_line(src.source, s, indexed) for s in clearest],
     ]
+
+
+def _index_lines(indexed: PullIndexSummary | None, store: LocalArtifactStore) -> list[str]:
+    """One line saying what the scene index recorded, with the index path workspace-relative."""
+    if indexed is None:
+        return []
+    return [indexed.describe(path=store.relative(indexed.path))]
 
 
 def _is_search_only(name: str) -> bool:
@@ -453,12 +472,16 @@ class GetDataTool(Tool):
         """
         clients = sources(*names)
         try:
-            catalog = await aggregate(pull_request, clients)
+            searched = await aggregate(pull_request, clients)
             warnings: list[str] = []
-            catalog = self._narrow(request, catalog, warnings)
+            catalog = self._narrow(request, searched, warnings)
             if not request.download:
-                return self._search_result(request, pull_request, catalog, store, warnings)
-            return await self._download(request, pull_request, catalog, clients, store, warnings)
+                # record everything the search found, so later answers can cite its index ids
+                indexed = index_pull(_data_dir(store), searched, DownloadReport(), clients)
+                return self._search_result(request, pull_request, catalog, store, warnings, indexed)
+            return await self._download(
+                request, pull_request, catalog, clients, store, warnings, searched
+            )
         finally:
             for client in clients.values():
                 close = getattr(client, "aclose", None)
@@ -472,6 +495,7 @@ class GetDataTool(Tool):
         catalog: SceneCatalog,
         store: LocalArtifactStore,
         warnings: list[str],
+        indexed: PullIndexSummary | None,
     ) -> ToolResult:
         estimate = estimate_pull(catalog, out_dir=_data_dir(store), bbox=pull_request.bbox)
         # the per-source assets line below replaces the estimate's alias listing
@@ -498,7 +522,8 @@ class GetDataTool(Tool):
             )
         lines.append("scenes:")
         for src in catalog.sources:
-            lines.extend(_scene_lines(src))
+            lines.extend(_scene_lines(src, indexed))
+        lines.extend(_index_lines(indexed, store))
         lines.append(self._next_hint(request, download=False))
         return ToolResult(text=_cap_text("\n".join(lines)))
 
@@ -520,6 +545,7 @@ class GetDataTool(Tool):
         clients: Any,
         store: LocalArtifactStore,
         warnings: list[str],
+        searched: SceneCatalog,
     ) -> ToolResult:
         from atlas.agent.tools import _geo
         from atlas.geo._lazy import check_cancel
@@ -588,10 +614,11 @@ class GetDataTool(Tool):
             run_id = self._record(
                 request, pull_request, report, store, adir, warnings, pulled, stop
             )
+        # record the scenes and every layer that was saved, chip or whole file
+        indexed = index_pull(out_dir, searched, report, clients)
+        text = self._download_text(request, catalog, report, store, warnings, stop, run_id, indexed)
         return ToolResult(
-            text=_cap_text(
-                self._download_text(request, catalog, report, store, warnings, stop, run_id)
-            ),
+            text=_cap_text(text),
             artifacts=[
                 store.relative(path) for paths in report.saved_paths().values() for path in paths
             ],
@@ -660,6 +687,7 @@ class GetDataTool(Tool):
         warnings: list[str],
         stop: str | None,
         run_id: str,
+        indexed: PullIndexSummary | None = None,
     ) -> str:
         lines = [*warnings, *([stop] if stop else [])]
         for src in catalog.sources:
@@ -682,6 +710,7 @@ class GetDataTool(Tool):
         lines.extend(_saved_line(store, o) for o in shown)
         if len(shown) < len(saved_outcomes):
             lines.append(f"+{len(saved_outcomes) - len(shown)} more: see run {run_id}")
+        lines.extend(_index_lines(indexed, store))
         lines.append(f"run: {run_id}")
         lines.append(self._next_hint(request, download=True))
         return "\n".join(lines)
