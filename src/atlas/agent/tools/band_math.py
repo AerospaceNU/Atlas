@@ -151,6 +151,26 @@ def _plan_expression(
     return [item], []
 
 
+def _carried_fields(item: _Item, request: BandMathInput) -> dict[str, Any]:
+    """Unit fields of the source layer when the expression is one bare layer name.
+
+    Anything with an operator changes the physical meaning (K - K is a difference, a ratio
+    is unitless), so the unit is then left to ``unit=`` rather than guessed.
+    """
+    ref = item.refs.get(item.expression.strip())
+    if request.unit or ref is None:
+        return {}
+    meta = ref[0].layer(ref[1])
+    out: dict[str, Any] = {"unit": meta.unit}
+    if meta.quantity:
+        out["quantity"] = meta.quantity
+    if meta.valid_range:
+        out["valid_range"] = meta.valid_range
+    if meta.display:
+        out["display"] = meta.display
+    return out
+
+
 def _hash(request: BandMathInput, primary: Any, others: dict[str, Any], masks: list[Any]) -> str:
     from atlas.geo.stack import hash_params
 
@@ -229,6 +249,7 @@ def _band_math(request: BandMathInput, store: LocalArtifactStore) -> ToolResult:
     import numpy as np
 
     from atlas.agent.tools import _geo
+    from atlas.geo import units
     from atlas.geo._lazy import check_cancel
     from atlas.geo.errors import GeoError, StackError, fix
     from atlas.geo.indices import INDEX_CATALOGUE
@@ -288,13 +309,37 @@ def _band_math(request: BandMathInput, store: LocalArtifactStore) -> ToolResult:
                 warnings.append(f"{item.layer}: no valid pixels, skipped")
                 continue
             undefined += bad
-            unit = "bool 0/1" if is_bool else request.unit or (spec["unit"] if spec else "")
+            carried = {} if is_bool or spec else _carried_fields(item, request)
+            unit = (
+                "bool 0/1"
+                if is_bool
+                else units.normalize(request.unit)
+                or (spec["unit"] if spec else "")
+                or carried.get("unit", "")
+            )
+            physical = sorted(
+                {m.unit for st, n in item.refs.values() if (m := st.layer(n)).unit}
+                - {"reflectance", "dB", "1"}
+            )
+            if not is_bool and not spec and not unit and physical:
+                warnings.append(
+                    f"{item.layer}: inputs are {', '.join(physical)} but the result unit is "
+                    "unknown; pass unit= to label it"
+                )
             planes.append(plane)
             metas.append(
                 LayerMeta(
                     name=item.layer,
                     kind="index" if spec else "continuous",
                     unit=unit,
+                    **(
+                        {}
+                        if is_bool or spec
+                        else {
+                            **{k: v for k, v in carried.items() if k != "unit"},
+                            **units.layer_fields(unit),
+                        }
+                    ),
                     datetime=item.datetime,
                     sensor=item.sensor,
                     processing=[item.expression],

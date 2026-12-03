@@ -669,7 +669,9 @@ def _group(srcs: Sequence[Source], order: Sequence[str]) -> list[_Layer]:
 
 
 def _unit_kind(src: Source, sar_db: bool) -> tuple[str, str]:
-    unit = str(src.spec.get("unit") or "") if src.spec is not None else ""
+    from atlas.geo import units
+
+    unit = units.normalize(str(src.spec.get("unit") or "")) if src.spec is not None else ""
     if src.categorical:
         return "", "categorical"
     if src.name in _SAR or unit.lower() in ("db", "power", "linear"):
@@ -856,6 +858,8 @@ def _build_layer(
         processing.append(f"mosaic of {len(planes)} tiles")
     if cal is not None and cal.offset_applied:
         processing.append("offset already applied upstream (sidecar offset=0)")
+    from atlas.geo import units
+
     unit, kind = _unit_kind(src, ctx.sar_db)
     if src.name in _SAR:
         if ctx.despeckle != "none":
@@ -867,9 +871,9 @@ def _build_layer(
     if info.method != "none":
         processing.append(f"resampled {info.method}" + (f": {info.note}" if info.note else ""))
     if abs(block.grid.xres - ctx.target.xres) > 1e-9:
-        unit = "deg" if _is_geographic(block.grid.epsg) else "m"
+        res_unit = "deg" if _is_geographic(block.grid.epsg) else "m"
         report.resampling_notes.append(
-            f"{layer.base} {block.grid.xres:g} {unit}->{ctx.target.xres:g} m {info.method}"
+            f"{layer.base} {block.grid.xres:g} {res_unit}->{ctx.target.xres:g} m {info.method}"
         )
     if gap > 1e-4:
         report.warnings.append(
@@ -881,6 +885,7 @@ def _build_layer(
         kind=kind,
         band=src.band,
         unit=unit,
+        **units.layer_fields(unit),
         datetime=src.datetime,
         sensor=chip.source if chip else None,
         wavelength_um=chip.band.wavelength_um if chip else None,

@@ -166,6 +166,8 @@ def _write_rasterio(
             check_cancel()
             dst.write(_band_array(stack, meta, dtype, nodata), i)
             dst.set_band_description(i, meta.name)
+            if meta.unit:
+                dst.set_band_unit(i, meta.unit)
         dst.update_tags(atlas_stack=stack.id)
 
 

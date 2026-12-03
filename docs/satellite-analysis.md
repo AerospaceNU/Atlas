@@ -29,6 +29,15 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   unless `overwrite=true`, which needs approval.
 - **Units.** Reflectance 0-1, backscatter dB, metres, K, class codes. NaN is no
   data. Layers are lowercase common names; several dates use `red@YYYYMMDD`.
+  Each layer's `unit` is the contract (canonical spellings in `atlas.geo.units`:
+  `K`, `degC`, `mol/m2`, `m3/m3`, `MW`, `dB`, `count`). Optional per-layer
+  fields `quantity`, `valid_range` (plausibility only, never clipped) and
+  `display.colormap` are added for known units; a stack without them means
+  reflectance/dB exactly as before and still opens (schema stays
+  `atlas.stack/1`). `band_math` carries the unit only for a bare layer name; an
+  expression with operators needs `unit=` (a warning says so). `time_series`,
+  `render_map` legends and GeoTIFF band units show the unit; nothing clips
+  non-reflectance layers to 0-1.
 - **Valid pixels.** `valid("clear")` is finite in the used layers and none of
   nodata, saturated, cloud, cloud_shadow, cirrus, outside_aoi in this stack's
   planes or in `mask_with` stacks. Snow, water and adjacent stay valid.

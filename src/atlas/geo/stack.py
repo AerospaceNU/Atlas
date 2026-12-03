@@ -42,6 +42,7 @@ __all__ = [
     "SEMANTICS",
     "AoiMeta",
     "CalibrationMeta",
+    "DisplayMeta",
     "GridMeta",
     "LayerMeta",
     "OrbitMeta",
@@ -160,12 +161,25 @@ class OrbitMeta(_Meta):
     state: str | None = None
 
 
+class DisplayMeta(_Meta):
+    colormap: str | None = None
+
+
 class LayerMeta(_Meta):
+    """One layer.
+
+    ``unit`` is the physical unit; ``quantity``, ``valid_range`` and ``display`` are optional
+    additions that old readers ignore (see ``atlas.geo.units``).
+    """
+
     index: int = 0
     name: str
     kind: str
     band: str | None = None
     unit: str = ""
+    quantity: str | None = None
+    valid_range: list[float] | None = None
+    display: DisplayMeta | None = None
     datetime: str | None = None
     sensor: str | None = None
     wavelength_um: float | None = None

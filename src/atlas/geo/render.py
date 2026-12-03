@@ -706,10 +706,14 @@ def _make_plan(srcs: list[_Src], names: list[str], stretch: str, colormap: str |
     src = srcs[0]
     if len(names) == 3:
         return _rgb_plan(src, stretch)
-    cmap = colormap or ("categorical" if src.metas[0].kind == "categorical" else "sequential")
+    meta = src.metas[0]
+    hint = meta.display.colormap if meta.display else None
+    cmap = colormap or hint or ("categorical" if meta.kind == "categorical" else "sequential")
     if cmap == "categorical":
         return _cat_plan(src)
-    return _cont_plan(srcs, stretch, cmap, names[0])
+    from atlas.geo import units
+
+    return _cont_plan(srcs, stretch, cmap, names[0] + units.label(meta.unit))
 
 
 def _panel(plan: _Plan, src: _Src, d: int) -> NDArray[np.uint8]:
