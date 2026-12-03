@@ -536,7 +536,7 @@ fn thinking_and_running_tool_never_render_duplicate_spinners() {
 }
 
 #[test]
-fn tps_updates_live_stays_sticky_during_tools_and_fits_narrow_status() {
+fn tps_shows_only_while_streaming_and_hides_when_stale() {
     let mut app = test_app();
     let theme = Theme::truecolor();
     feed(
@@ -578,16 +578,15 @@ fn tps_updates_live_stays_sticky_during_tools_and_fits_narrow_status() {
     );
     let (held, is_live_during_tool) = app.displayed_tps();
     assert!(!is_live_during_tool);
-    assert_eq!(held, Some(92.4));
-    assert!(dashboard_text(&app, &theme).contains("92 tok/s"));
-
-    // Narrow status bar drops provider/ prefix so tok/s stays visible.
-    let compact = dashboard_text_width(&app, &theme, 82);
-    assert!(
-        compact.contains("deepseek-v4.1-flash")
-            && !compact.contains("deepseek/deepseek-v4.1-flash")
-            && compact.contains("92 tok/s")
+    assert_eq!(
+        held, None,
+        "a stale rate must not show outside a live stream"
     );
+    assert!(!dashboard_text(&app, &theme).contains("tok/s"));
+
+    // Narrow status bar still renders the model.
+    let compact = dashboard_text_width(&app, &theme, 82);
+    assert!(compact.contains("deepseek-v4.1-flash") && !compact.contains("tok/s"));
 
     // Switching to another model clears old model's throughput.
     feed(

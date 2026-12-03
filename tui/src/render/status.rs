@@ -119,7 +119,7 @@ fn assemble_dashboard(app: &App, theme: &Theme, compact: bool) -> Line<'static> 
         add(format!("{tps:.0} tok/s"), theme.fg(color));
     }
     if let Some(spend) = snap.spend.filter(|s| s.is_finite() && *s > 0.0) {
-        add(format!("${spend:.3}"), theme.fg(theme.muted_bright));
+        add(format!("spent ${spend:.3}"), theme.fg(theme.muted_bright));
     }
     if let Some(goal) = snap.goal.as_deref().filter(|g| !g.is_empty()) {
         let short: String = goal.chars().take(24).collect();

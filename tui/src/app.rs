@@ -457,15 +457,13 @@ impl StreamThroughput {
         *self = Self::default();
     }
 
-    pub fn displayed(&self, fallback: Option<f64>) -> (Option<f64>, bool) {
-        if let Some(live) = self.live_tps.filter(|t| t.is_finite() && *t > 0.0) {
-            return (Some(live), true);
+    /// Rate to show in the footer: only while a stream is live. A held rate
+    /// from an earlier stream is stale during tool waits and idle, so hide it.
+    pub fn displayed(&self, _fallback: Option<f64>) -> (Option<f64>, bool) {
+        match self.live_tps.filter(|t| t.is_finite() && *t > 0.0) {
+            Some(live) => (Some(live), true),
+            None => (None, false),
         }
-        let held = self
-            .last_tps
-            .or(fallback)
-            .filter(|t| t.is_finite() && *t > 0.0);
-        (held, false)
     }
 }
 

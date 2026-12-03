@@ -114,7 +114,7 @@ Fixed: `tool_summary` now gives `get_satellite_data` a source, date range and
 location summary, and `ToolEntry::collapsed_label` falls back to an argument
 summary when the summary is empty. Progress events remain deferred.
 
-### 6. Stale tok/s and unlabelled footer numbers (medium, 3/3)
+### 6. Stale tok/s and unlabelled footer numbers (medium, 3/3) — FIXED (fix 5)
 
 `StreamThroughput::displayed` (`tui/src/app.rs` ~L363) falls back to the last
 rate when not streaming, so `300 tok/s` sits in the footer for minutes during
@@ -208,7 +208,7 @@ list-handler change).
    distinguishable (item 5). Files: `tui/src/app.rs`,
    `tui/src/render/transcript.rs`. *Operator may defer the Python-side summary
    for satellite tools; the TUI fallback from `arguments` is the minimum.*
-5. **tok/s only while streaming; spend labelled** (item 6). Files:
+5. **(done) tok/s only while streaming; spend labelled** (item 6). Files:
    `tui/src/app.rs` (`StreamThroughput::displayed`), `tui/src/render/status.rs`.
 
 ### After-capture reproduction
