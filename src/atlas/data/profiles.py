@@ -15,7 +15,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from atlas.data.base import Asset, Scene
 
-BandKind = Literal["reflectance", "backscatter", "thermal", "elevation", "categorical", "qa"]
+BandKind = Literal[
+    "reflectance",
+    "backscatter",
+    "thermal",
+    "elevation",
+    "categorical",
+    "qa",
+    "continuous",
+    "geolocation",
+]
 
 # Centre wavelengths in micrometres, matching the targets in ``atlas.data.bands``.
 _WAVELENGTH: Final[Mapping[str, float]] = {
@@ -62,6 +71,13 @@ class BandProfile(_Frozen):
     gsd_m: float | None = None
     kind: BandKind = "reflectance"
     qa_preset: str | None = None
+    unit: str | None = None
+    var_path: str | None = None
+    geoloc_alias: str | None = None
+    geoloc_vars: tuple[str, str] | None = None
+    """Swath products: ``var_path`` names the variable inside a NetCDF file whose pixels are
+    located by 2D latitude/longitude variables. A data band names the alias of its geolocation
+    band (``geoloc_alias``); that band lists the ``(latitude, longitude)`` variables."""
 
 
 class CollectionProfile(_Frozen):
@@ -194,7 +210,44 @@ _HLS_L30 = [
     ("swir22", "B07"),
 ]
 
+_SLSTR_LST_BANDS: Final = (
+    BandProfile(
+        alias="lst",
+        keys=("LST_in",),
+        source_band="LST",
+        gsd_m=1000.0,
+        kind="continuous",
+        unit="K",
+        var_path="LST",
+        geoloc_alias="geodetic",
+    ),
+    BandProfile(
+        alias="qa",
+        keys=("flags_in",),
+        source_band="confidence_in",
+        gsd_m=1000.0,
+        kind="qa",
+        qa_preset="slstr-lst-confidence",
+        var_path="confidence_in",
+        geoloc_alias="geodetic",
+    ),
+    BandProfile(
+        alias="geodetic",
+        keys=("geodetic_in",),
+        source_band="geodetic_in",
+        gsd_m=1000.0,
+        kind="geolocation",
+        geoloc_vars=("latitude_in", "longitude_in"),
+    ),
+)
+
 PROFILES: Final[Mapping[str, CollectionProfile]] = {
+    "sentinel-3-sl-2-lst-ntc": CollectionProfile(
+        collection="sentinel-3-sl-2-lst-ntc",
+        label="Sentinel-3 SLSTR L2 land surface temperature (NTC)",
+        bands=_SLSTR_LST_BANDS,
+        extra_aliases={"flags": "qa", "geo": "geodetic"},
+    ),
     "sentinel-2-l2a": CollectionProfile(
         collection="sentinel-2-l2a",
         label="Sentinel-2 L2A",
@@ -395,6 +448,8 @@ def calibration_for(scene: Scene, key: str) -> CalibrationRule | None:
     if band is None:
         return None
     collection = profile.collection
+    if band.var_path is not None or band.kind == "geolocation":
+        return _swath_rule(band, asset)
     if collection == "sentinel-2-l2a":
         if band.kind == "qa":
             return _rule(asset, 1.0, "class", "Sentinel-2 SCL class codes", nodata=0.0)
@@ -406,6 +461,18 @@ def calibration_for(scene: Scene, key: str) -> CalibrationRule | None:
             return _rule(asset, 1.0, "bitmask", "HLS Fmask bit flags", nodata=255.0)
         return _rule(asset, 1e-4, "reflectance", "HLS surface reflectance", nodata=-9999.0)
     return _other_rule(collection, asset)
+
+
+def _swath_rule(band: BandProfile, asset: Asset) -> CalibrationRule:
+    """Rule for a NetCDF swath variable: the file's own scale and offset apply at read."""
+    unit = "bitmask" if band.kind == "qa" else (band.unit or "")
+    return _rule(
+        asset,
+        1.0,
+        unit,
+        f"NetCDF variable {band.var_path or band.source_band}: scale_factor, add_offset and "
+        "_FillValue applied at read",
+    )
 
 
 def _landsat_rule(band: BandProfile, asset: Asset) -> CalibrationRule:
@@ -443,6 +510,8 @@ def citation_for(scene: Scene) -> str | None:
         return f"Contains modified Copernicus Sentinel data {scene.datetime.year}"
     if collection == "landsat-c2-l2":
         return "Landsat Collection 2 Level-2 data courtesy of the U.S. Geological Survey"
+    if collection.startswith("sentinel-3-"):
+        return f"Contains modified Copernicus Sentinel data {scene.datetime.year}"
     if collection.startswith("hls2-"):
         return "Harmonized Landsat Sentinel-2 (HLS) v2.0, NASA LP DAAC"
     if collection.startswith("cop-dem-glo-"):

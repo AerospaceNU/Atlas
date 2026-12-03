@@ -99,3 +99,10 @@ change_detect difference is post minus pre; the dnbr preset assumes pre minus po
 Fixed thresholds (dNBR classes, water, flood) are fire-, scene- and sensor-specific, not calibrated. Say so.
 One UTM zone per AOI. FIRMS, GIBS and browse sources are search-only here; use atlas data for them.
 Stacks and pulls persist across sessions under .atlas/analysis and .atlas/data. There is no download limit; the 36 MP window cap is a memory guard.
+
+## topic: lst
+Sentinel-3 SLSTR land surface temperature, source cdse_sentinel3_slstr_lst (needs CDSE_USERNAME and CDSE_PASSWORD; swath product, ~1 km, no cloud filter in search so set max_cloud_cover).
+get_satellite_data(data_type="thermal", sources=["cdse_sentinel3_slstr_lst"], assets=["lst"], download=true) also fetches the scene's geodetic file (latitudes/longitudes) and the flags file, whole, as NetCDF. prepare_stack(scenes="last_pull", bands=["lst"], bbox=[w,s,e,n]) grids the located pixels onto a UTM grid: nearest pixel within one source pixel when the cell is under 1.5 source pixels, else the mean of the pixels in the cell. Pass bbox or polygon; without it the grid is the whole swath.
+The layer is lst in K (unit K, quantity temperature). The stack's cloud plane comes from flags_in confidence_in bit 14 (summary_cloud), nodata from bit 5 (unfilled); they are QA planes, never burned into the data, so band_math/time_series/area_table mask them with the default mask="clear".
+For degrees Celsius use band_math(expression="lst - 273.15", unit="degC", name=...). An expression with operators loses the unit unless you pass unit=. Differences between two dates stay in K (a delta, not an absolute temperature).
+Orphan pixels and the 500 m tx grid are not used. Each scene is a 3 minute swath; a day/night pair or a dated series is one scene per layer, named lst@YYYYMMDD. LST is skin temperature, not air temperature, and is retrieved under clear sky only. Report the cloud fraction.

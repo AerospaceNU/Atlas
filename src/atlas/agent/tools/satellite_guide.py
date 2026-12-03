@@ -17,12 +17,22 @@ _TOPICS = (
     "recipes",
     "scripts",
     "limits",
+    "lst",
 )
 
 
 class SatelliteGuideInput(BaseModel):
     topic: Literal[
-        "workflow", "stack", "masks", "areas", "models", "render", "recipes", "scripts", "limits"
+        "workflow",
+        "stack",
+        "masks",
+        "areas",
+        "models",
+        "render",
+        "recipes",
+        "scripts",
+        "limits",
+        "lst",
     ] = Field(default="workflow", description="Guide topic; start with workflow.")
 
 
@@ -36,7 +46,7 @@ class SatelliteGuideTool(Tool):
     name = "satellite_guide"
     description = (
         "Read the satellite analysis guide: call order, masks, areas, models, rendering, "
-        "recipes, scripts, limits. Call with topic=workflow before satellite work."
+        "recipes, scripts, limits, lst. Call with topic=workflow before satellite work."
     )
     domain: ClassVar[str] = "satellite"
 

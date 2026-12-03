@@ -38,6 +38,18 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   expression with operators needs `unit=` (a warning says so). `time_series`,
   `render_map` legends and GeoTIFF band units show the unit; nothing clips
   non-reflectance layers to 0-1.
+- **Swath products (NetCDF).** Sentinel-3 SLSTR land surface temperature
+  (`cdse_sentinel3_slstr_lst`) is not a raster: `LST_in.nc`, `flags_in.nc` and
+  `geodetic_in.nc` are separate files whose pixels are located by 2D latitude and
+  longitude. `get_satellite_data(assets=["lst"])` downloads all three whole and writes
+  a sidecar for each (the variable name, unit and the geodetic file to use);
+  `prepare_stack` reads them through rasterio's GDAL NetCDF driver (no extra
+  dependency) and `atlas.geo.swath` places the pixels on the target UTM grid (nearest
+  pixel within one source pixel, or the cell mean when the cell is at least 1.5 source
+  pixels). The layer is `lst` in `K`; `flags_in` `confidence_in` becomes QA planes
+  (`cloud` from bit 14 `summary_cloud`, `nodata` from bit 5 `unfilled`), never burned
+  into the data. Use `band_math(expression="lst - 273.15", unit="degC")` for Celsius.
+  Orphan pixels are not used. The `lst` guide topic holds the call sequence.
 - **Valid pixels.** `valid("clear")` is finite in the used layers and none of
   nodata, saturated, cloud, cloud_shadow, cirrus, outside_aoi in this stack's
   planes or in `mask_with` stacks. Snow, water and adjacent stay valid.

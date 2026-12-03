@@ -19,7 +19,7 @@ import re
 import shutil
 import uuid
 from collections.abc import Callable, Coroutine, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -89,6 +89,7 @@ class Source:
     datetime: str | None
     categorical: bool
     spec: dict[str, Any] | None = None
+    geoloc: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -333,6 +334,46 @@ def _user_source(spec: Mapping[str, Any], store: LocalArtifactStore) -> Source:
     )
 
 
+def _is_swath(src: Source) -> bool:
+    """True for a NetCDF variable located by separate 2D latitude/longitude arrays."""
+    return src.chip is not None and src.chip.band.var_path is not None
+
+
+def _with_geolocation(found: Sequence[Source], store: LocalArtifactStore) -> list[Source]:
+    """Attach each swath source's geolocation file; geolocation sidecars are not layers."""
+    if not any(s.chip is not None and s.chip.band.geoloc_key for s in found):
+        return list(found)
+    index = _chip_index(store)
+    out: list[Source] = []
+    for src in found:
+        chip = src.chip
+        if chip is not None and chip.band.role == "geolocation":
+            continue
+        if chip is None or not chip.band.geoloc_key:
+            out.append(src)
+            continue
+        sibling = next(
+            (
+                s.path
+                for s in index
+                if s.chip is not None
+                and s.chip.scene_id == chip.scene_id
+                and s.chip.asset_key == chip.band.geoloc_key
+            ),
+            None,
+        )
+        if sibling is None:
+            raise StackError(
+                fix(
+                    f"{src.path.name} needs the scene's {chip.band.geoloc_key} geolocation file.",
+                    f"get_satellite_data(..., assets=[..., '{chip.band.geoloc_key}'], "
+                    "download=true)",
+                )
+            )
+        out.append(replace(src, geoloc=sibling))
+    return out
+
+
 def discover(
     refs: Sequence[str],
     store: LocalArtifactStore,
@@ -358,7 +399,7 @@ def discover(
             found.extend(_ref_chips(ref, store, index))
     found.extend(_user_source(spec, store) for spec in files or [])
     unique: dict[Path, Source] = {}
-    for src in found:
+    for src in _with_geolocation(found, store):
         unique.setdefault(src.path, src)
     if not unique:
         raise StackError(fix("nothing to prepare.", "scenes='last_pull' or files=[{path,...}]"))
@@ -439,7 +480,39 @@ def _chip_grid(src: Source) -> Grid:
     return Grid(f"EPSG:{r.epsg}", (t[0], t[1], t[2], t[3], t[4], t[5]), r.width, r.height)
 
 
+def _swath_geoloc(src: Source) -> tuple[Any, Any]:
+    from atlas.geo import swath
+
+    chip = src.chip
+    assert chip is not None
+    if src.geoloc is None:
+        raise StackError(
+            fix(f"{src.path.name} has no geolocation file.", "pull the geodetic asset too")
+        )
+    geo = read_chip_meta(src.geoloc)
+    names = geo.band.geoloc_vars if geo is not None else None
+    if not names or len(names) != 2:
+        raise StackError(
+            fix(f"sidecar of {src.geoloc.name} lacks latitude/longitude names.", "re-pull it")
+        )
+    return swath.read_geolocation(src.geoloc, names[0], names[1])
+
+
+def _swath_gsd(src: Source) -> float:
+    gsd = src.chip.band.gsd_m if src.chip is not None else None
+    return float(gsd) if gsd else 1000.0
+
+
+def _swath_grid(src: Source) -> Grid:
+    from atlas.geo import swath
+
+    lat, lon = _swath_geoloc(src)
+    return swath.nominal_grid(lat, lon, _swath_gsd(src))
+
+
 def _source_grid(src: Source) -> Grid:
+    if _is_swath(src):
+        return _swath_grid(src)
     return _chip_grid(src) if src.chip is not None else _probe_user(src.path)
 
 
@@ -672,6 +745,8 @@ def _unit_kind(src: Source, sar_db: bool) -> tuple[str, str]:
     from atlas.geo import units
 
     unit = units.normalize(str(src.spec.get("unit") or "")) if src.spec is not None else ""
+    if src.chip is not None and src.chip.band.unit and not src.categorical:
+        return units.normalize(src.chip.band.unit), "continuous"
     if src.categorical:
         return "", "categorical"
     if src.name in _SAR or unit.lower() in ("db", "power", "linear"):
@@ -755,6 +830,8 @@ def _read_tile(src: Source, ctx: _Ctx, *, qa: bool = False) -> tuple[Any, Any, A
     from atlas.geo import calibrate, io, warp
     from atlas.geo import sar as sar_mod
 
+    if _is_swath(src):
+        return _read_swath_tile(src, ctx, qa=qa)
     grid = ctx.grids[src.path]
     bounds, bounds_crs = _read_bounds(grid, ctx.target)
     block = io.read_raster(src.path, bounds=bounds, bounds_crs=bounds_crs)
@@ -772,6 +849,52 @@ def _read_tile(src: Source, ctx: _Ctx, *, qa: bool = False) -> tuple[Any, Any, A
             arr = sar_mod.despeckle(arr, ctx.despeckle)  # type: ignore[arg-type]
     out, info = warp.resample_to(arr, block.grid, ctx.target, categorical=src.categorical or qa)
     return out, info, cal, block
+
+
+@dataclass(frozen=True)
+class _SwathBlock:
+    """Stand-in for a raster block: the nominal footprint grid and a data shape."""
+
+    data: NDArray[np.float32]
+    grid: Grid
+    nodata: float | None = None
+
+
+def _read_swath_tile(src: Source, ctx: _Ctx, *, qa: bool) -> tuple[Any, Any, Any, Any]:
+    """Read a NetCDF swath variable and grid it onto the target (QA: nearest, words intact)."""
+    from atlas.geo import calibrate, swath, warp
+
+    chip = src.chip
+    assert chip is not None and chip.band.var_path is not None
+    lat, lon = _swath_geoloc(src)
+    var = swath.read_variable(src.path, chip.band.var_path, decode=not qa)
+    plane, covered, method = swath.to_grid(
+        var.data,
+        lat,
+        lon,
+        ctx.target,
+        gsd_m=_swath_gsd(src),
+        method="nearest" if qa else "auto",
+    )
+    if qa:
+        plane[(~covered) | ~np.isfinite(plane)] = np.nan
+        plane[plane == (var.fill if var.fill is not None else np.nan)] = np.nan
+    cal = calibrate.Calibration(
+        scale=var.scale,
+        offset=var.offset,
+        offset_applied=False,
+        nodata_in=var.fill,
+        dtype_in=var.dtype,
+        valid_range=None,
+        source="sidecar",
+    )
+    info = warp.ResampleInfo(
+        method=f"swath_{method}",
+        note="geolocated pixels placed on the grid; swath gaps stay NaN",
+        uncovered_fraction=float(1.0 - covered.mean()),
+    )
+    grid = ctx.grids[src.path]
+    return plane, info, cal, _SwathBlock(plane[np.newaxis], grid)
 
 
 def _calibration_meta(cal: Any) -> CalibrationMeta | None:
@@ -1085,7 +1208,14 @@ def _file_key(src: Source) -> dict[str, Any]:
     stat = src.path.stat()
     if src.chip is not None:
         digest = hashlib.sha256(sidecar_path(src.path).read_bytes()).hexdigest()
-        return {"chip": src.path.name, "size": stat.st_size, "sidecar_sha256": digest}
+        key: dict[str, Any] = {
+            "chip": src.path.name,
+            "size": stat.st_size,
+            "sidecar_sha256": digest,
+        }
+        if src.geoloc is not None:
+            key["geoloc_size"] = src.geoloc.stat().st_size
+        return key
     return {
         "file": str(src.path),
         "size": stat.st_size,

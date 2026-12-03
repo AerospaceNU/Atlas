@@ -43,6 +43,11 @@ class BandInfo(_Model):
     wavelength_um: float | None = None
     gsd_m: float | None = None
     source_band: str | None = None
+    unit: str | None = None
+    var_path: str | None = None
+    geoloc_key: str | None = None
+    geoloc_vars: list[str] | None = None
+    role: str | None = None
 
 
 class FileInfo(_Model):
@@ -203,6 +208,12 @@ QA_PRESETS: dict[str, dict[str, QaRule]] = {
         "cloud_shadow": {"kind": "bits", "values": (3,)},
         "snow": {"kind": "bits", "values": (4,)},
         "water": {"kind": "bits", "values": (5,)},
+    },
+    "slstr-lst-confidence": {
+        "nodata": {"kind": "bits", "values": (5,)},
+        "water": {"kind": "bits", "values": (1,)},
+        "snow": {"kind": "bits", "values": (13,)},
+        "cloud": {"kind": "bits", "values": (14,)},
     },
 }
 
