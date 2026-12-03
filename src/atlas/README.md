@@ -20,6 +20,7 @@ The tool loop over one local artifact directory.
 | `model` | The OpenRouter chat backend. |
 | `tools/` | Concrete tools. `read_file` reads text in the workspace and does not run it. |
 | `skill_author` | Write an Agent Skill directory (`SKILL.md`) that matches the Agent Skills spec. `normalize_skill_name` (`normalize_name`) and `is_within` are the shared name and path checks. |
+| `tools/align_images` | Opt-in tool that lines up a plain before/after image pair: phase correlation finds a whole-pixel shift, then both images are cropped to the shared area and saved under `aligned/`. Translation only; no resampling. |
 | `tools/author_skill` | Opt-in tool that writes one draft under `.atlas/skills-drafts`. It does not enable the skill or change the default registry. |
 | `__main__` | Module entry that starts a session. |
 
