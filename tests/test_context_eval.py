@@ -85,3 +85,24 @@ def test_runtime_that_rewrites_history_scores_below_stability_threshold(
         monkeypatch.setattr(runtime, name, value)
 
     assert run_eval(patch=patch)["stability"] < 0.9
+
+
+def test_full_digest_keeps_every_stack_id_before_other_sections() -> None:
+    """A busy session (full edited/read/commands/errors) must not trim live stack ids first."""
+    stacks = [f"s2-aoi-{n:02d}-ndvi-change" for n in range(30)]
+    digest = runtime._Digest(
+        dropped=400,
+        state=["bbox: [-95.8, 29.5, -95.0, 30.1]", "datetime: 2024-06-01/2024-09-30"],
+        stacks=list(stacks),
+        edited=[f"src/pkg/module_{n:02d}.py" for n in range(24)],
+        read=[f"docs/notes/reference_{n:02d}.md" for n in range(24)],
+        commands=[f"uv run pytest tests/test_{n:02d}.py -> exit 0" for n in range(12)],
+        errors=[f"band_math: unknown layer b{n} Fix: inspect_stack" for n in range(12)],
+        notes=["note " + "x" * 150 for _ in range(8)],
+        plan=["[x] pull scenes", "[>] classify change", "[ ] area table"],
+    )
+    runtime._trim_digest(digest)
+    assert len(runtime._render_digest(digest)) <= runtime._DIGEST_LIMIT_CHARS
+    assert digest.stacks == stacks
+    assert digest.plan[-1] == "[ ] area table"
+    assert len(digest.state) == 2

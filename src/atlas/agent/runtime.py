@@ -128,6 +128,8 @@ _DIGEST_CAPS = {
     "notes": 8,
     "plan": 12,
 }
+# Digest sections trimmed last, in this order, when the digest is over its size cap.
+_DIGEST_PROTECTED = ("stacks", "plan", "state")
 # Scope arguments the model sets once and the work keeps relying on (area, period).
 _STATE_AREA_ARGUMENTS = frozenset({"bbox", "aoi"})
 _STATE_ARGUMENTS = frozenset({"datetime", "date_range", "dates", "data_type", "sources", "orbit"})
@@ -2169,16 +2171,23 @@ def _render_digest(digest: _Digest) -> str:
 
 
 def _trim_digest(digest: _Digest) -> None:
-    """Drop the oldest entry of the largest section until the message fits its cap."""
+    """Drop the oldest entry of the largest section until the message fits its cap.
+
+    Working state the task depends on (scope, live stacks, plan) is protected: it is
+    trimmed only once every other section is empty, stacks first, then plan, then state.
+    """
     while len(_render_digest(digest)) > _DIGEST_LIMIT_CHARS:
         groups: list[list[str]] = [
-            getattr(digest, name) for name, _ in _DIGEST_SECTIONS if name != "state"
+            getattr(digest, name) for name, _ in _DIGEST_SECTIONS if name not in _DIGEST_PROTECTED
         ]
         largest = max(groups, key=len)
         if not largest:
-            if not digest.state:
+            largest = next(
+                (getattr(digest, name) for name in _DIGEST_PROTECTED if getattr(digest, name)),
+                [],
+            )
+            if not largest:
                 return
-            largest = digest.state
         largest.pop(0)
 
 
