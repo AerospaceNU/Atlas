@@ -85,10 +85,19 @@ def _scene(collection: str, day: int = 1) -> Scene:
     )
 
 
-def _pull(store: LocalArtifactStore, tmp_path: Path, collection: str, days: int = 1) -> list[Scene]:
+def _pull(
+    store: LocalArtifactStore,
+    tmp_path: Path,
+    collection: str,
+    days: int = 1,
+    same_date: bool = False,
+) -> list[Scene]:
     """Pull ``days`` daily orbits; day n has n times the day-1 level."""
     _alias, var, _unit, level = PRODUCTS[collection]
     scenes = [_scene(collection, day) for day in range(1, days + 1)]
+    if same_date:  # distinct orbits (ids) that fall on one calendar date
+        first = scenes[0].datetime
+        scenes = [s.model_copy(update={"datetime": first}) for s in scenes]
     files = {
         s.id: _swath_nc(tmp_path / f"{var}{day}.nc", var, level * day)
         for day, s in enumerate(scenes, 1)
@@ -187,3 +196,21 @@ def test_live_catalogue_asset_key_netcdf_resolves(collection: str) -> None:
     resolved = resolve_asset(scene, PRODUCTS[collection][0])
     assert resolved.key == "netcdf"
     assert resolved.band is not None
+
+
+def test_two_orbits_on_one_date_mosaic(tmp_path: Path) -> None:
+    """merge='mosaic' over swath orbits grids each one; live NO2 failed on the coverage mask."""
+    store = LocalArtifactStore(tmp_path / "ws")
+    scenes = _pull(store, tmp_path, "sentinel-5p-l2-no2-offl", days=2, same_date=True)
+    out: Any = PrepareStackTool().run(
+        {
+            "scenes": [s.id for s in scenes],
+            "bands": ["no2"],
+            "bbox": BOX,
+            "merge": "mosaic",
+            "name": "no2_mosaic",
+        },
+        store,
+    )
+    assert "stack no2_mosaic" in out.text, out.text
+    assert np.isfinite(Stack.open("no2_mosaic", store=store).band("no2")).any()

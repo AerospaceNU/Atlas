@@ -980,8 +980,13 @@ def _read_layer_tiles(
         planes.append(out)
         uncovered.append(info.uncovered_fraction)
         if len(layer.tiles) > 1:
-            ones = np.ones(block.data.shape[1:], dtype=np.float32)
-            hit = np.isfinite(warp.resample_to(ones, block.grid, ctx.target, categorical=True)[0])
+            if isinstance(block, _SwathBlock):  # already on the target grid; block.grid is not
+                hit = np.isfinite(out)
+            else:
+                ones = np.ones(block.data.shape[1:], dtype=np.float32)
+                hit = np.isfinite(
+                    warp.resample_to(ones, block.grid, ctx.target, categorical=True)[0]
+                )
             covered = hit if covered is None else covered | hit
         if first is None:
             first = (info, cal, block)
