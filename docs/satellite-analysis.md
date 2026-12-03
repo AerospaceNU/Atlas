@@ -42,8 +42,8 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   `render_map` legends and GeoTIFF band units show the unit; nothing clips
   non-reflectance layers to 0-1.
 - **Swath products (NetCDF).** Sentinel-3 SLSTR land surface temperature
-  (`cdse_sentinel3_slstr_lst`) is not a raster: `LST_in.nc`, `flags_in.nc` and
-  `geodetic_in.nc` are separate files whose pixels are located by 2D latitude and
+  (`cdse_sentinel3_slstr_lst`) is not a raster: `LST_in`, `flags_in` and
+  `geodetic_in` (assets whose files are NetCDF) are separate files whose pixels are located by 2D latitude and
   longitude. `get_satellite_data(assets=["lst"])` downloads all three whole and writes
   a sidecar for each (the variable name, unit and the geodetic file to use);
   `prepare_stack` reads them through rasterio's GDAL NetCDF driver (no extra
@@ -60,11 +60,13 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   `latitude`, `longitude` and `qa_value`. The download is whole and its sidecar records
   all four variable paths. The swath reader is the one above; geolocation is read from
   the data file itself. `qa_value` (0-100) becomes the `lowqual` QA plane for values at or
-  below 75 (NO2's own advice; for CH4 and CO a harness cutoff, not a per-product recommendation), never burned into the data. The
+  below 75 (NO2's own advice; for CH4 and CO a harness cutoff, not a per-product recommendation), never burned into the data. The QA plane is gridded by nearest pixel even when the data is
+  cell-averaged, so use a resolution below about 1.5 source pixels when masking matters. Stacks
+  with a `lowqual` plane need this version or newer to open. The
   catalog has no cloud filter and the offline archive lags weeks behind real time. The
   `tropomi` guide topic holds the call sequence.
 - **SMAP L3 passive soil moisture (HDF5, one file per day).** `smap_l3`
-  (`SPL3SMP_E`, 9 km EASE-Grid 2.0; the 36 km `SPL3SMP` has a profile too) publishes the
+  (`SPL3SMP_E`, 9 km EASE-Grid 2.0; not yet verified against a real file, only fixtures) publishes the
   file under a granule-named `gov/...` https asset (the `s3_` twin needs AWS access and is
   skipped); the profile finds it by glob and the alias is `soil_moisture` (`sm`). The AM
   group (06:00 descending) supplies `soil_moisture` (`m3/m3`, quantity

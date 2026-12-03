@@ -114,7 +114,7 @@ The layer unit is mol/m2 (ch4: ppb); typical tropospheric NO2 is 1e-5 to 2e-4 mo
 For umol/m2 use band_math(expression="no2@20240601 * 1e6", unit="umol/m2", name=...). A bare layer name keeps mol/m2. Differences between dates stay in mol/m2.
 
 ## topic: smap
-SMAP L3 passive soil moisture via NASA Earthdata (source smap_l3, SPL3SMP_E 9 km EASE-Grid 2.0, one HDF5 per day, morning AM pass). Needs EARTHDATA_TOKEN. Alias soil_moisture (sm); unit m3/m3, typically 0.02 (dry) to 0.5 (wet). Pixels are 9 km, so use resolution 9000 and an AOI of a few degrees.
+SMAP L3 passive soil moisture via NASA Earthdata (not yet verified against a real file; fixtures only; source smap_l3, SPL3SMP_E 9 km EASE-Grid 2.0, one HDF5 per day, morning AM pass). Needs EARTHDATA_TOKEN. Alias soil_moisture (sm); unit m3/m3, typically 0.02 (dry) to 0.5 (wet). Pixels are 9 km, so use resolution 9000 and an AOI of a few degrees.
 get_satellite_data(data_type="atmosphere", sources=["smap_l3"], assets=["soil_moisture"], download=true, start_date=..., end_date=...) fetches the whole daily file; prepare_stack(scenes="last_pull", bands=["soil_moisture"], bbox=[w,s,e,n], resolution=9000) grids its 2D latitude/longitude cells onto a UTM grid. Days become layers soil_moisture@YYYYMMDD; then time_series, band_math (differences stay m3/m3), render_map, export_geotiff.
 retrieval_qual_flag comes from the same file: cells whose bit 0 is set (retrieval not recommended: frozen ground, dense vegetation, RFI, no retrieval) become the lowqual QA plane (low retrieval quality, not cloud), never burned into the data; default masks (mask="clear") exclude them. Fill cells are NaN in the data instead. Gaps between swath passes stay NaN.
 

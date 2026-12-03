@@ -164,31 +164,33 @@ def test_stack_units_and_qa(tmp_path: Path, collection: str) -> None:
     assert np.isfinite(data[cloud]).any()
 
 
-def test_no2_band_math_and_time_series_carry_units(tmp_path: Path) -> None:
+@pytest.mark.parametrize("collection", list(PRODUCTS))
+def test_band_math_and_time_series_carry_units(tmp_path: Path, collection: str) -> None:
+    alias, _var, unit, level = PRODUCTS[collection]
     store = LocalArtifactStore(tmp_path / "ws")
-    scenes = _pull(store, tmp_path, "sentinel-5p-l2-no2-offl", days=3)
-    _prepare(store, scenes, "no2", "no2_fix")
+    scenes = _pull(store, tmp_path, collection, days=3)
+    _prepare(store, scenes, alias, f"{alias}_fix")
     result = BandMathTool().run(
         {
-            "stack": "no2_fix",
-            "expression": "no2@20240601 * 1e6",
-            "name": "no2_umol",
-            "unit": "umol/m2",
+            "stack": f"{alias}_fix",
+            "expression": f"{alias}@20240601 * 2",
+            "name": f"{alias}_x2",
+            "unit": "custom/u",
         },
         store,
     )
-    assert "umol/m2" in result.text, result.text
-    derived = Stack.open("no2_umol", store=store)
-    values = derived.band("no2_umol")
+    assert "custom/u" in result.text, result.text
+    values = Stack.open(f"{alias}_x2", store=store).band(f"{alias}_x2")
     values = values[np.isfinite(values)]
-    assert values.min() >= 49.0  # 5e-5 mol/m2 * 1e6 on the first date
-    # a bare layer name keeps mol/m2 and the column-density quantity
+    assert values.min() >= 2 * level * 0.99
+    # a bare layer name keeps the product unit
     bare = BandMathTool().run(
-        {"stack": "no2_fix", "expression": "no2@20240602", "name": "no2_copy"}, store
+        {"stack": f"{alias}_fix", "expression": f"{alias}@20240602", "name": f"{alias}_copy"},
+        store,
     )
-    assert "mol/m2" in bare.text, bare.text
-    ts: Any = TimeSeriesTool().run({"stack": "no2_fix", "layer": "no2"}, store)
-    assert "mol/m2" in ts.text, ts.text
+    assert unit in bare.text, bare.text
+    ts: Any = TimeSeriesTool().run({"stack": f"{alias}_fix", "layer": alias}, store)
+    assert unit in ts.text, ts.text
 
 
 @pytest.mark.parametrize("collection", sorted(PRODUCTS))
