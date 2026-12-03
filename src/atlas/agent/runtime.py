@@ -130,14 +130,12 @@ _DIGEST_CAPS = {
 }
 # Scope arguments the model sets once and the work keeps relying on (area, period).
 _STATE_AREA_ARGUMENTS = frozenset({"bbox", "aoi"})
-_STATE_ARGUMENTS = frozenset(
-    {"datetime", "date_range", "dates", "data_type", "sources", "orbit", "collection"}
-)
+_STATE_ARGUMENTS = frozenset({"datetime", "date_range", "dates", "data_type", "sources", "orbit"})
 _STATE_VALUE_CHARS = 120
 # Distinct values kept per scope key: a pre/post pair of windows needs at least two.
 _STATE_PER_KEY = 4
 # Real satellite tool arguments that reference an existing stack id.
-_STACK_ARGUMENTS = frozenset({"stack", "compare"})
+_STACK_ARGUMENTS = frozenset({"stack", "compare", "stack_b"})
 _STACK_LIST_ARGUMENTS = frozenset({"mask_with"})
 _STACK_MAP_ARGUMENTS = frozenset({"inputs"})
 # Tools whose ``name`` argument is the id of the stack they write.
@@ -1786,7 +1784,8 @@ def _compact(
     system digest so later turns keep edited and read files, commands, errors,
     assistant notes, and the plan. Every user request that is not a tool
     observation is protected. ``limit`` is the token trigger; None reads the
-    module constant ``MAX_CONTEXT_TOKENS`` at call time. Work toward ``target_fraction`` (80%) of it.
+    module constant ``MAX_CONTEXT_TOKENS`` at call time. Work toward ``target_fraction`` of it (default 80%;
+    the automatic trigger passes 55%).
     """
     if limit is None:
         limit = MAX_CONTEXT_TOKENS
@@ -1950,6 +1949,8 @@ def _add_state_arguments(
             stacks.extend(i for item in value for i in _stack_ids(item))
         elif key in _STACK_MAP_ARGUMENTS and isinstance(value, dict):
             stacks.extend(i for item in value.values() for i in _stack_ids(item))
+        elif key == "zones" and isinstance(value, dict):
+            stacks.extend(_stack_ids(value.get("stack")))
 
 
 def _compact_json(value: Any) -> str:

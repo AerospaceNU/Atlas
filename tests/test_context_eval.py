@@ -36,6 +36,7 @@ def test_context_eval_is_deterministic_and_exercises_compaction(
     assert not first["stopped_for_context"]
     assert all(c["retained"] == 1.0 for c in first["retention_per_compaction"])
     assert first["retention_min"] == 1.0
+    assert first["point_retention_min"] == 1.0
     assert first["stability"] >= 0.9
     assert 0 < first["median_tokens"] <= 0.85 * BASELINE_MEDIAN_TOKENS
     assert first["p95_tokens"] >= first["median_tokens"]
@@ -64,3 +65,23 @@ def test_eval_facts_appear_only_in_the_first_calls() -> None:
     for needle in (*WINDOW_DATES, "'west': -95.8", "'north': 30.1", "29.76"):
         hits = [i for i, o in enumerate(script) if needle in o.text + str(o.arguments)]
         assert hits and max(hits) < 10, needle
+
+
+def test_runtime_that_rewrites_history_scores_below_stability_threshold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negative control through the real Agent: mutating the opening message every round."""
+    real = runtime._estimate_tokens
+    counter = {"n": 0}
+
+    def rewriting(messages: list[object]) -> int:
+        counter["n"] += 1
+        messages[0].content = f"{messages[0].content.split(' #')[0]} #{counter['n']}"  # type: ignore[attr-defined]
+        return real(messages)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(runtime, "_estimate_tokens", rewriting)
+
+    def patch(name: str, value: object) -> None:
+        monkeypatch.setattr(runtime, name, value)
+
+    assert run_eval(patch=patch)["stability"] < 0.9

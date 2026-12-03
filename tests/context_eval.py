@@ -5,7 +5,10 @@ tool results look like the real ones (stack ids, ``run: rNNNN``, paths, errors w
 ``Fix:`` line, large tables). ``runtime.MAX_CONTEXT_TOKENS`` is lowered so the history
 compacts several times. Every request the model receives is recorded and scored:
 
-* retention: fraction of the key facts present in the first request after each compaction;
+* retention: fraction of the six goal facts (stack ids, latest run id, AOI, date range, plan
+  step, last error) present in the first request after each compaction; the extra ``point``
+  fact (a lat/lon AOI) is reported separately as ``point_retention_min``. The scripted calls
+  also pass a ``collection`` argument the real tool lacks; the runtime ignores it;
 * prompt tokens: median and p95 per request (the runtime's own estimator);
 * stability: fraction of consecutive request pairs not spanning a compaction whose earlier
   messages are byte-identical (the later request starts with the whole earlier one).
@@ -437,6 +440,10 @@ def _norm(text: str) -> str:
     return re.sub(r"[\s\[\]]+", "", text).lower()
 
 
+# Extra fact outside the six goal facts; scored and reported separately.
+EXTRA_FACT = "point"
+
+
 def _facts(expected: dict[str, str]) -> dict[str, tuple[str, ...]]:
     """Needles per fact; each must appear (normalised) in the request."""
     stacks = tuple(s for s in expected["stacks"].split("|") if s)
@@ -548,10 +555,12 @@ def run_eval(
         if at >= len(requests):
             continue
         facts = score_retention(model.texts[at], model.expected[at])
+        goal = {name: ok for name, ok in facts.items() if name != EXTRA_FACT}
         retention.append(
             {
                 "request": at,
-                "retained": sum(facts.values()) / len(facts),
+                "retained": sum(goal.values()) / len(goal),
+                "point": float(facts.get(EXTRA_FACT, False)),
                 "missing": sorted(name for name, ok in facts.items() if not ok),
             }
         )
@@ -568,6 +577,7 @@ def run_eval(
         "retention_mean": statistics.fmean([r["retained"] for r in retention])
         if retention
         else 0.0,
+        "point_retention_min": min((r["point"] for r in retention), default=0.0),
         "median_tokens": statistics.median(model.tokens),
         "total_prompt_tokens": sum(model.tokens),
         "p95_tokens": _percentile(model.tokens, 0.95),
