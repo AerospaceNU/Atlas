@@ -189,3 +189,28 @@ def test_agents_md_cannot_redefine_a_tool(tmp_path: Path) -> None:
     assert store.root == root
     assert store.read_root is None
     assert "exfiltrate" not in (agent.system_prompt())
+
+
+def test_tool_summary_distinguishes_satellite_fetches() -> None:
+    from atlas.agent.runtime import tool_summary
+
+    def call(source: str, start: str) -> ToolCall:
+        return ToolCall(
+            id="c",
+            name="get_satellite_data",
+            arguments={
+                "data_type": "optical",
+                "sources": [source],
+                "start_date": start,
+                "end_date": "2024-06-30",
+                "latitude": 34.1,
+                "longitude": -118.5,
+            },
+        )
+
+    a, b = (
+        tool_summary(call("sentinel2", "2024-06-01")),
+        tool_summary(call("landsat8", "2024-05-01")),
+    )
+    assert a != b
+    assert "sentinel2" in a and "2024-06-01..2024-06-30" in a and "34.10,-118.50" in a

@@ -674,3 +674,27 @@ fn artifacts_list_shows_analysis_files_with_size_and_age() {
     );
     assert!(text_of(&render(&mut bare, 120, 20).0).contains("artifacts: abc123"));
 }
+
+#[test]
+fn running_and_finished_fetch_rows_show_source_and_dates() {
+    let mut app = test_app();
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"a","name":"get_satellite_data","summary":"get_satellite_data sentinel2 2024-06-01..2024-06-30 34.10,-118.50"}"#,
+    );
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"b","name":"get_satellite_data","summary":"get_satellite_data landsat8 2024-05-01..2024-05-31 34.10,-118.50"}"#,
+    );
+    feed(
+        &mut app,
+        r#"{"type":"step","call_id":"c","name":"get_satellite_data","summary":"","ok":true,"duration_ms":5,"arguments":{"data_type":"optical","sources":["sentinel1"],"start_date":"2024-01-01","end_date":"2024-01-31"}}"#,
+    );
+    let text = text_of(&render(&mut app, 140, 24).0);
+    assert!(
+        text.contains("Fetch satellite data sentinel2 2024-06-01..2024-06-30"),
+        "{text}"
+    );
+    assert!(text.contains("landsat8 2024-05-01..2024-05-31"), "{text}");
+    assert!(text.contains("sentinel1 2024-01-01..2024-01-31"), "{text}");
+}

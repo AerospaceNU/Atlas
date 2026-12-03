@@ -1,5 +1,6 @@
 //! Core TUI state, live streaming transcript, and v2 server message reducer.
 
+use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -123,6 +124,39 @@ pub fn clean_tool_summary<'a>(tool: &str, raw_summary: &'a str) -> (&'a str, boo
         }
     }
     (stripped, false)
+}
+
+/// Derives a short "source dates" label from tool arguments when the backend sent no summary.
+pub fn argument_summary(args: Option<&Value>) -> String {
+    let Some(map) = args.and_then(Value::as_object) else {
+        return String::new();
+    };
+    let text = |k: &str| map.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let source = map
+        .get("sources")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .filter(|s| !s.is_empty())
+        .or_else(|| text("data_type").map(str::to_string));
+    let mut parts: Vec<String> = source.into_iter().collect();
+    if let (Some(a), Some(b)) = (text("start_date"), text("end_date")) {
+        parts.push(format!("{a}..{b}"));
+    }
+    if parts.is_empty() {
+        if let Some(v) = text("id")
+            .or_else(|| text("stack"))
+            .or_else(|| text("path"))
+        {
+            parts.push(v.to_string());
+        }
+    }
+    parts.join(" ")
 }
 
 /// True for the transient notices the Esc cancel flow pushes.
@@ -269,6 +303,13 @@ impl ToolEntry {
             "Run in background".into()
         } else {
             tool_display_name(&d.name)
+        };
+        let fallback;
+        let cleaned = if cleaned.is_empty() {
+            fallback = argument_summary(d.arguments.as_ref());
+            fallback.as_str()
+        } else {
+            cleaned
         };
         let summary = clip_chars(cleaned, 60);
         if !summary.is_empty() {
