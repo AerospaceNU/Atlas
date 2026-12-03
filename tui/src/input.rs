@@ -264,7 +264,7 @@ fn handle_compose_key(app: &mut App, child: &mut ChildProcess, key: KeyEvent) ->
                 app.waiting_from_stopped = app.status == Status::Stopped;
                 (app.cancel_stage, app.status, app.resumable) = (0, Status::Waiting, false);
             } else {
-                app.status_notice = Some("nothing to resume".into());
+                app.status_notice = Some("nothing to resume after a cancel or limit stop".into());
             }
         }
         K::Char('o') if ctrl => app.toggle_selected(None),

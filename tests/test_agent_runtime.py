@@ -253,3 +253,23 @@ def test_tool_summary_reads_real_bbox_dict_shape() -> None:
 
     a, b = tool_summary(call(-118.5)), tool_summary(call(-110.5))
     assert a != b and "-118.50,34.00,-118.00,34.50" in a
+
+
+def test_tool_summary_uses_polygon_envelope_without_bbox() -> None:
+    from atlas.agent.runtime import tool_summary
+
+    def call(shift: float) -> ToolCall:
+        ring = [[shift, 34.0], [shift + 0.5, 34.0], [shift + 0.5, 34.5], [shift, 34.0]]
+        return ToolCall(
+            id="c",
+            name="get_satellite_data",
+            arguments={
+                "sources": ["sentinel2"],
+                "start_date": "2024-06-01",
+                "end_date": "2024-06-30",
+                "polygon": ring,
+            },
+        )
+
+    a, b = tool_summary(call(-118.5)), tool_summary(call(-110.5))
+    assert a != b and "-118.50,34.00,-118.00,34.50" in a

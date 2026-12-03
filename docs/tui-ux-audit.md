@@ -10,7 +10,7 @@ five pairs are live runs: fixes 1, 2 and 5 drive a live-model `bash sleep 120`
 `get_satellite_data` calls, and fix 3 `/artifacts` on the real backend over a
 workspace with seeded analysis files (no model call needed). The live fix 1 run
 also found that a cancelled `bash` returns a normal result (`Command cancelled`),
-which the TUI now recognises. Captures are in
+which the TUI now recognises. Fixes 1, 2 and 5 share one live `sleep 120` session per side (fix1-after, fix2-after and fix5-after come from one session; fix1/2/5-before from one pre-fix session), so those pairs are focused views of the same run. fix2-before shows the pre-Ctrl+R state without the footer hint. Captures are in
 `local/pr-evidence/tui-ux/before/` (gitignored; named `flood-NN`, `burn-NN`,
 `ndvi-NN`, `.txt`). Frictions seen in more than one task are merged and ranked by
 severity x frequency x user impact. Source pointers were checked against
@@ -54,7 +54,7 @@ scope (TUI only plus one small list handler). Operator decision whether to take
 it as the next PR; it should be first in line. The TUI half already shipped here
 (labels distinguish parallel fetches, one cancel notice) is the groundwork.
 
-### 2. Failed and cancelled tool rows look like successes (high, 3/3)
+### 2. Failed and cancelled tool rows look like successes (high, 3/3) — FIXED (fix 1)
 
 **Status: fixed (top-5 fix 1).** Cancelled rows read `cancelled` with a yellow
 `⊘` glyph (`ToolEntry::is_cancelled`, `render/transcript.rs`), failed rows show the
@@ -75,7 +75,7 @@ was running when the turn was cancelled as "cancelled" with a distinct glyph.
 Python side (`src/atlas/agent/rpc.py` step payload) may also set `ok=false`
 when the result carries a `Fix:` line.
 
-### 3. Cancel feedback is slow, repeated and contradictory (high, 3/3)
+### 3. Cancel feedback is slow, repeated and contradictory (high, 3/3) — FIXED (fix 1)
 
 Esc during a download prints "cancel requested; the tool stops at its next
 check", the spinner continues for 50-110 s, a second Esc adds "Still stopping",
@@ -102,13 +102,13 @@ flag is persisted in `state.json`/session meta (pinned in
 `Status::Stopped`, so Ctrl+R works there too. If a resumed turn later errors,
 the backend keeps `interrupted` true (the same as any mid-turn failure). Verified end to end
 through the JSON-RPC server with a ScriptedModel in
-`tests/test_rpc_cancel_resume.py`. The fix2 captures were taken against a fake
-backend; the Python path is covered by that test, not by a capture.
+`tests/test_rpc_cancel_resume.py`. fix2 captures are live-model; the JSON-RPC path
+is additionally pinned by tests/test_rpc_cancel_resume.py.
 `App::resumable` is set when a turn ends
 cancelled and cleared by the next done, error or new conversation;
 `App::can_resume` (limit stop or cancel) gates Ctrl+R in `input.rs` and the
 `Ctrl+R resume` footer hint in `render/status.rs`. Ctrl+R with nothing to resume
-shows a transient "nothing to resume" footer hint (cleared on the next key). Test:
+shows a transient "nothing to resume after a cancel or limit stop" footer hint (cleared on the next key). Test:
 `ctrl_r_resumes_after_cancel_and_explains_when_idle`. Captures:
 `local/pr-evidence/tui-ux/fix2-before.txt`, `fix2-after.txt`.
 
@@ -199,6 +199,16 @@ Files: `tui/src/render/transcript.rs`, `tui/src/render/mod.rs`.
 Captures: `flood-03-first-progress`, `ndvi-16-resize-100x30`.
 Severity: medium. Fix: drop the blank row between collapsed tool rows and bottom-anchor short transcripts. Deferred.
 
+### 17. Agent-side issues (not TUI, flagged for the PR text) (medium, 3/3; listed here with the other medium items)
+
+Whole-file downloads for small windows (~1-3 GB), 600 s cap not firing on one
+retry, chips left without sidecars after a cancel, `prepare_stack` scene-id
+mismatch, 429s without visible retry, NDVI figure x-axis shows only the year,
+`matplotlib` missing so the agent hand-drew a chart. Files:
+`src/atlas/agent/tools/retrieve_data_tool.py`, `src/atlas/geo`. Out of scope
+for this PR (no backend changes).
+Fix: stream-window downloads, honour the 600 s cap on retries, write sidecars before the chip. Deferred (backend).
+
 ### 11. Thought blocks: uncapped expansion, selection lands on thoughts (low, 3/3)
 
 Expanded thoughts dump up to 178 lines; Shift+Up selects thoughts before tools.
@@ -235,16 +245,6 @@ Severity: low. Fix: Esc clears a non-empty draft first, cancels only on an empty
 
 Files: `tui/src/main.rs` (alternate screen). Capture: `ndvi-23-final-scrollback`.
 Severity: low. Fix: print a transcript summary to the main screen on quit. Deferred.
-
-### 17. Agent-side issues (not TUI, flagged for the PR text) (medium, 3/3)
-
-Whole-file downloads for small windows (~1-3 GB), 600 s cap not firing on one
-retry, chips left without sidecars after a cancel, `prepare_stack` scene-id
-mismatch, 429s without visible retry, NDVI figure x-axis shows only the year,
-`matplotlib` missing so the agent hand-drew a chart. Files:
-`src/atlas/agent/tools/retrieve_data_tool.py`, `src/atlas/geo`. Out of scope
-for this PR (no backend changes).
-Fix: stream-window downloads, honour the 600 s cap on retries, write sidecars before the chip. Deferred (backend).
 
 ## Top 5 to fix in this PR
 

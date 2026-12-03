@@ -134,6 +134,9 @@ fn location_text(map: &serde_json::Map<String, Value>) -> Option<String> {
     ) {
         return Some(format!("{lat:.2},{lon:.2}"));
     }
+    if map.get("bbox").is_none() {
+        return polygon_envelope(map.get("polygon")?);
+    }
     let b = map.get("bbox")?;
     let nums: Vec<f64> = if let Some(o) = b.as_object() {
         ["west", "south", "east", "north"]
@@ -149,6 +152,18 @@ fn location_text(map: &serde_json::Map<String, Value>) -> Option<String> {
             .collect::<Vec<_>>()
             .join(",")
     })
+}
+
+/// Envelope (`west,south,east,north`) of a `[[lon, lat], ...]` ring.
+fn polygon_envelope(poly: &Value) -> Option<String> {
+    let mut e = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let ring = poly.as_array().filter(|r| !r.is_empty())?;
+    for v in ring {
+        let p = v.as_array()?;
+        let (x, y) = (p.first()?.as_f64()?, p.get(1)?.as_f64()?);
+        e = [e[0].min(x), e[1].min(y), e[2].max(x), e[3].max(y)];
+    }
+    Some(e.map(|v| format!("{v:.2}")).join(","))
 }
 
 /// Derives a short "source dates" label from tool arguments when the backend sent no summary.

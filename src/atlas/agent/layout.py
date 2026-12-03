@@ -292,7 +292,9 @@ def list_analysis_files(workspace: Path, *, limit: int | None = 40) -> list[dict
 
     Read-only; each row has an absolute ``path``, byte ``size`` and ``mtime`` (epoch seconds).
     """
-    base = workspace / ".atlas" / "analysis"
+    from atlas.geo.paths import workspace_analysis_dir
+
+    base = workspace_analysis_dir(workspace)
     rows: list[tuple[float, Path, int]] = []
     for sub in ("figures", "tables", "exports"):
         directory = base / sub
@@ -309,7 +311,7 @@ def list_analysis_files(workspace: Path, *, limit: int | None = 40) -> list[dict
                     continue
     rows.sort(key=lambda r: r[0], reverse=True)
     return [
-        {"path": str(path.resolve()), "size": size, "mtime": mtime}
+        {"path": str(path.absolute()), "size": size, "mtime": mtime}
         for mtime, path, size in (rows if limit is None else rows[:limit])
     ]
 

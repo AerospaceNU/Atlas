@@ -39,6 +39,11 @@ def workspace() -> Path:
     return analysis_dir().parent
 
 
+def workspace_analysis_dir(workspace: Path) -> Path:
+    """Return ``<workspace>/.atlas/analysis`` (the one definition of that location)."""
+    return workspace / ".atlas" / "analysis"
+
+
 def analysis_dir(store: LocalArtifactStore | None = None, *, ensure: bool = False) -> Path:
     """Return the persistent ``<workspace>/.atlas/analysis`` directory.
 
@@ -52,7 +57,7 @@ def analysis_dir(store: LocalArtifactStore | None = None, *, ensure: bool = Fals
         The analysis directory.
     """
     if store is not None:
-        adir = (store.read_root or store.root) / ".atlas" / "analysis"
+        adir = workspace_analysis_dir(store.read_root or store.root)
     elif os.environ.get("ATLAS_ANALYSIS_DIR"):
         adir = Path(os.environ["ATLAS_ANALYSIS_DIR"]).expanduser()
     elif os.environ.get("ATLAS_ARTIFACT_ROOT"):

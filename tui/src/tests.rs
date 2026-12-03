@@ -765,6 +765,16 @@ fn argument_summary_includes_bbox_dict_location() {
 }
 
 #[test]
+fn argument_summary_uses_polygon_envelope() {
+    let args: serde_json::Value = serde_json::from_str(
+        r#"{"sources":["sentinel2"],"start_date":"2024-06-01","end_date":"2024-06-30","polygon":[[-118.5,34.0],[-118.0,34.0],[-118.0,34.5]]}"#,
+    )
+    .unwrap();
+    let s = crate::app::argument_summary(Some(&args));
+    assert!(s.contains("-118.50,34.00,-118.00,34.50"), "{s}");
+}
+
+#[test]
 fn bash_cancel_result_marks_row_cancelled() {
     let mut app = test_app();
     feed(

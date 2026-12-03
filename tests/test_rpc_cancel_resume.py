@@ -112,3 +112,11 @@ def test_cancel_wordings_are_pinned() -> None:
     assert runtime._STOPPED_CANCELLED == "Stopped at your request."
     assert 'error="cancelled by the user"' in inspect.getsource(runtime)
     assert "Command cancelled\\n" in inspect.getsource(BashTool)
+
+
+def test_geo_tools_cancelled_result_is_the_bare_word() -> None:
+    """The TUI keys on a bare ``cancelled`` first line from geo tools (CANCEL_RESULT_PLAIN)."""
+    from atlas.agent.tools import _geo
+    from atlas.geo.errors import GeoCancelled
+
+    assert _geo.error_result(GeoCancelled("cancelled")).text == "cancelled"

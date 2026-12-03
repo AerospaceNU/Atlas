@@ -1550,6 +1550,23 @@ def _bbox_text(bbox: Any) -> str:
     return ""
 
 
+def _polygon_envelope(polygon: Any) -> str:
+    """Return the ``west,south,east,north`` envelope of a lon/lat ring, else ``""``."""
+    if not isinstance(polygon, list | tuple) or not polygon:
+        return ""
+    xs: list[float] = []
+    ys: list[float] = []
+    for vertex in polygon:
+        if not (isinstance(vertex, list | tuple) and len(vertex) >= 2):
+            return ""
+        x, y = vertex[0], vertex[1]
+        if not all(isinstance(v, int | float) and not isinstance(v, bool) for v in (x, y)):
+            return ""
+        xs.append(float(x))
+        ys.append(float(y))
+    return _bbox_text([min(xs), min(ys), max(xs), max(ys)])
+
+
 def _data_summary(name: str, args: dict[str, Any]) -> str:
     """Return ``name`` plus source, dates and location so parallel fetches differ."""
     sources = args.get("sources")
@@ -1561,7 +1578,7 @@ def _data_summary(name: str, args: dict[str, Any]) -> str:
     lat, lon = args.get("latitude"), args.get("longitude")
     if isinstance(lat, int | float) and isinstance(lon, int | float):
         parts.append(f"{lat:.2f},{lon:.2f}")
-    elif place := _bbox_text(args.get("bbox")):
+    elif place := (_bbox_text(args.get("bbox")) or _polygon_envelope(args.get("polygon"))):
         parts.append(place)
     return " ".join([name, *(p for p in parts if p)])[:160]
 
