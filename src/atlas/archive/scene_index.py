@@ -94,12 +94,16 @@ class IndexEntry:
     """A scene to record and the local layers a download saved for it.
 
     ``satellite`` defaults to the ``satellite`` of the client registered under
-    ``scene.source``, as in :meth:`SceneCard.from_scene`.
+    ``scene.source``, as in :meth:`SceneCard.from_scene`. ``clear_fraction`` is
+    the QA-mask result of this pull; None keeps the stored value, unless
+    ``mask_dropped`` says a chip was saved again without its mask.
     """
 
     scene: Scene
     satellite: str | None = None
     saved: tuple[SavedLayer, ...] = ()
+    clear_fraction: float | None = None
+    mask_dropped: bool = False
 
 
 @dataclass
@@ -161,8 +165,9 @@ class SceneIndex:
         """Record scenes from a pull.
 
         A scene seen again refreshes its card and ``last_seen`` and keeps its
-        local layers; a later search-only pull never forgets a download. A
-        saved layer replaces that layer's earlier state, chip or full.
+        local layers and ``clear_fraction``; a later search-only pull never
+        forgets a download. A saved layer replaces that layer's earlier state,
+        chip or full.
         """
         stamp = _stamp(now)
         stats = UpsertStats()
@@ -231,6 +236,7 @@ class SceneIndex:
                     SceneCard.from_scene(scene, satellite=stored.get("satellite"), keep=local),
                     local,
                 )
+                card = card.model_copy(update={"clear_fraction": _stored_fraction(stored)})
                 columns = _columns(card, scene)
                 assignments = ", ".join(f"{name} = :{name}" for name in columns)
                 self._db.execute(
@@ -274,7 +280,8 @@ class SceneIndex:
         row = self._db.execute(
             "SELECT rowid, card_json FROM scenes WHERE index_id = ?", (index_id,)
         ).fetchone()
-        local = _local_layers(json.loads(row["card_json"])) if row is not None else {}
+        stored = json.loads(row["card_json"]) if row is not None else {}
+        local = _local_layers(stored)
         for layer in entry.saved:
             key = self._locator_key(layer.path)
             if key is not None:
@@ -285,6 +292,10 @@ class SceneIndex:
             stats.skipped_invalid += 1
             return
         card = _with_local(card, local)
+        fraction = entry.clear_fraction
+        if fraction is None and not entry.mask_dropped:
+            fraction = _stored_fraction(stored)
+        card = card.model_copy(update={"clear_fraction": fraction})
         columns = _columns(card, scene)
         if row is None:
             columns.update(index_id=index_id, first_seen=stamp, last_seen=stamp)
@@ -393,6 +404,14 @@ def _local_layers(card: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 "window": layer.get("window"),
             }
     return found
+
+
+def _stored_fraction(card: dict[str, Any]) -> float | None:
+    """``clear_fraction`` from a stored card's JSON, or None when absent or invalid."""
+    value = card.get("clear_fraction")
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if 0.0 <= value <= 1.0 else None
 
 
 def _with_local(card: SceneCard, local: dict[str, dict[str, Any]]) -> SceneCard:

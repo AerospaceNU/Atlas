@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from atlas.archive import SceneCard, TTLCardStore
+from atlas.archive import SceneCard, SceneIndex, TTLCardStore, make_index_id
 from atlas.archive.store import CardStore
 from atlas.cli.data import run_data
 from atlas.cli.download import DownloadOutcome, download_assets, mask_path
@@ -334,6 +334,9 @@ def test_cli_mask_flags_reach_the_manifest(
         {"id": "tile", "path": "sentinel2/tile_red.mask.tif", "clear_fraction": fraction}
     ]
     assert (tmp_path / "sentinel2" / "tile_red.mask.tif").is_file()
+    with SceneIndex.at(tmp_path) as index:
+        card = index.lookup(make_index_id("sentinel2", "sentinel-2-l2a", "tile")).card
+    assert card is not None and card.clear_fraction == fraction
 
 
 def test_cli_without_mask_writes_no_mask(tmp_path: Path) -> None:
@@ -351,3 +354,28 @@ def test_cli_without_mask_writes_no_mask(tmp_path: Path) -> None:
     manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["sources"][0]["masks"] == []
     assert not (tmp_path / "sentinel2" / "tile_red.mask.tif").exists()
+    with SceneIndex.at(tmp_path) as index:
+        card = index.lookup(make_index_id("sentinel2", "sentinel-2-l2a", "tile")).card
+    assert card is not None and card.clear_fraction is None
+
+
+def test_cli_rerun_without_mask_keeps_the_indexed_fraction(tmp_path: Path) -> None:
+    def pull(mask: bool) -> None:
+        http = httpx.AsyncClient(transport=_served({"/red.tif": _red(), "/scl.tif": _qa(9)}))
+        try:
+            code = run_data(
+                _cli_args(tmp_path, mask=mask, mask_snow=False),
+                clients={"sentinel2": _Found()},
+                http=http,
+            )
+        finally:
+            asyncio.run(http.aclose())
+        assert code == 0
+
+    pull(mask=True)
+    pull(mask=False)  # the chip is reused, so its mask and fraction still hold
+
+    assert (tmp_path / "sentinel2" / "tile_red.mask.tif").is_file()
+    with SceneIndex.at(tmp_path) as index:
+        card = index.lookup(make_index_id("sentinel2", "sentinel-2-l2a", "tile")).card
+    assert card is not None and card.clear_fraction == 0.0
