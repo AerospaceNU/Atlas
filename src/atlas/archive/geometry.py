@@ -31,6 +31,15 @@ def boxes_intersect(a: Box, b: Box) -> bool:
     return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
 
 
+def box_contains(outer: BBox, inner: BBox) -> bool:
+    """True if every point of ``inner`` lies in ``outer``; either may cross the antimeridian."""
+    outers = split_box(outer)
+    return all(
+        any(o[0] <= i[0] and i[2] <= o[2] and o[1] <= i[1] and i[3] <= o[3] for o in outers)
+        for i in split_box(inner)
+    )
+
+
 def footprint_intersects(
     footprint: Sequence[Ring] | None,
     bbox: BBox,

@@ -77,11 +77,11 @@ class FindScenesInput(BaseModel):
 class FindScenesTool(Tool):
     name = "find_scenes"
     description = (
-        "Offline lookup of scenes Atlas already found or downloaded; use before "
+        "Offline lookup of scenes Atlas found or downloaded; use before "
         "get_satellite_data. Clearest Sentinel-2 this week: satellites=['sentinel2'], "
-        "order='cloud', limit=1. Cite each scene's index_id. Layers: absent, windowed, full, or "
-        "missing; locator key is the workspace path. gap=true: no indexed scene, so say so and "
-        "do not substitute a date."
+        "order='cloud', limit=1. Cite each scene's index_id. Layers: absent, windowed, full, "
+        "missing. Each window has coverage: searched means a gap is real, so report it; "
+        "partial or unsearched means search first. Never substitute a date."
     )
     trust = "default"
 

@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field, computed_field, model_validator
 from atlas.archive.card import CloudStatus, SceneCard
 from atlas.data.base import BBox
 
+RECENT_DAYS = 3  # catalogs keep adding scenes for a few days after capture
+
 
 class SceneOrder(StrEnum):
     time = "time"  # oldest first
@@ -81,12 +83,24 @@ class SceneQuery(BaseModel):
         return [(self.start, self.end)]
 
 
+class Coverage(StrEnum):
+    """Whether recorded searches show that a window holds no other scenes."""
+
+    searched = "searched"
+    partial = "partial"
+    unsearched = "unsearched"
+
+
 class QueryGroup(BaseModel):
     start: date
     end: date
     cards: list[SceneCard]
     matched: int  # scenes matching before `limit`; > len(cards) means truncated
     excluded_unknown_cloud: int = 0  # dropped by max_cloud_cover for lacking cloud data
+    coverage: Coverage = Coverage.unsearched
+    searched_sources: list[str] = Field(default_factory=list)
+    partial_sources: list[str] = Field(default_factory=list)
+    unsearched: list[str] = Field(default_factory=list)
 
     @computed_field  # type: ignore[prop-decorator]
     @property

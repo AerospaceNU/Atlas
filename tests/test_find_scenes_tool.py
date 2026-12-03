@@ -75,7 +75,13 @@ def test_search_once_then_find_the_clearest_without_searching_again(
     monkeypatch.setattr(f"{MODULE}.sources", lambda *_: {"sentinel2": FakePullClient(scenes)})
     store = LocalArtifactStore(tmp_path)
     searched = GetDataTool().run(
-        {"data_type": "optical", **WEEK, "bbox": AOI.model_dump(), "sources": ["sentinel2"]},
+        {
+            "data_type": "optical",
+            **WEEK,
+            "bbox": AOI.model_dump(),
+            "sources": ["sentinel2"],
+            "limit": 5,  # above the 3 scenes found, so the search saw everything
+        },
         store,
     )
     clear_id = make_index_id("sentinel2", "sentinel-2-l2a", "clear")
@@ -92,7 +98,12 @@ def test_search_once_then_find_the_clearest_without_searching_again(
     assert [card["index_id"] for card in group["cards"]] == [clear_id]
     assert group["cards"][0]["cloud_cover"] == 3.5
     assert group["matched"] == 3
+    assert (group["coverage"], group["searched_sources"]) == ("searched", ["sentinel2"])
     assert "http" not in json.dumps(payload)
+
+    later = _find(store, start_date=None, end_date=None, on_dates=["2024-07-20"])
+    assert later["groups"][0]["gap"] is True
+    assert later["groups"][0]["coverage"] == "unsearched"
 
 
 def test_on_dates_report_a_gap(tmp_path: Path) -> None:
@@ -175,3 +186,17 @@ def test_the_system_prompt_requires_scene_citations() -> None:
     prompt = load_system_prompt()
     assert "Scene answers must cite the index_id (sc_...) of every scene they rely on." in prompt
     assert "find_scenes before searching a catalog again" in prompt
+
+
+def test_a_search_capped_by_its_limit_cannot_vouch_for_gaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenes = [_scene("a", 2, 5.0), _scene("b", 4, 5.0), _scene("c", 6, 5.0)]
+    monkeypatch.setattr(f"{MODULE}.sources", lambda *_: {"sentinel2": FakePullClient(scenes)})
+    store = LocalArtifactStore(tmp_path)
+    GetDataTool().run(  # the default limit is 3, and all 3 came back
+        {"data_type": "optical", **WEEK, "bbox": AOI.model_dump(), "sources": ["sentinel2"]},
+        store,
+    )
+    [group] = _find(store)["groups"]
+    assert (group["coverage"], group["partial_sources"]) == ("partial", ["sentinel2"])

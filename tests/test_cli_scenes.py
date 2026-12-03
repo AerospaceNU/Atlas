@@ -135,8 +135,9 @@ def test_before_after_reports_missing_date(tmp_path: Path) -> None:
     assert _pull(tmp_path, [_scene("S2A_0702", 2)], search_only=True) == 0
     result = _scenes_json(tmp_path, "--on", "2024-07-02", "--on", "2024-07-20")
     assert [group["gap"] for group in result["groups"]] == [False, True]
+    assert [group["coverage"] for group in result["groups"]] == ["searched", "unsearched"]
     text = _run_scenes(tmp_path, "--on", "2024-07-02", "--on", "2024-07-20")
-    assert "2024-07-20: no scenes found" in text
+    assert "2024-07-20: no scenes indexed; coverage unsearched: search again to be sure" in text
     assert "sc_" in text
 
 

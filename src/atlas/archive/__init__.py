@@ -11,6 +11,7 @@ from atlas.archive.card import (
 )
 from atlas.archive.index import CardBatch, SkippedScene, cards_from_catalog, record_catalog
 from atlas.archive.query import (
+    Coverage,
     QueryGroup,
     QueryResult,
     SceneOrder,
@@ -23,6 +24,7 @@ from atlas.archive.scene_index import (
     IndexVersionError,
     SavedLayer,
     SceneIndex,
+    SearchRecord,
     UpsertStats,
 )
 from atlas.archive.store import (
@@ -41,6 +43,7 @@ __all__ = [
     "CardLookup",
     "CardStore",
     "CloudStatus",
+    "Coverage",
     "IndexEntry",
     "IndexVersionError",
     "LayerRef",
@@ -53,6 +56,7 @@ __all__ = [
     "SceneIndex",
     "SceneOrder",
     "SceneQuery",
+    "SearchRecord",
     "SkippedScene",
     "TTLCardStore",
     "UpsertStats",

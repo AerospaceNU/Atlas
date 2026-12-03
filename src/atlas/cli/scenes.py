@@ -15,6 +15,7 @@ from atlas.archive import (
     INDEX_FILENAME,
     Availability,
     CloudStatus,
+    Coverage,
     IndexVersionError,
     QueryGroup,
     QueryResult,
@@ -162,9 +163,10 @@ def _render_group(console: Console, group: QueryGroup, result: QueryResult) -> N
     if group.excluded_unknown_cloud:
         notes.append(f"{group.excluded_unknown_cloud} without cloud data excluded")
     if group.gap:
-        suffix = f" ({'; '.join(notes)})" if notes else ""
-        console.print(f"[bold]{window}[/bold]: [yellow]no scenes found[/yellow]{suffix}")
+        detail = "; ".join([_coverage_note(group), *notes])
+        console.print(f"[bold]{window}[/bold]: [yellow]no scenes indexed[/yellow]; {detail}")
         return
+    notes.append(_coverage_note(group))
     if group.matched > len(group.cards):
         notes.append(f"showing {len(group.cards)} of {group.matched}; raise --limit for more")
     table = Table(
@@ -195,6 +197,23 @@ def _render_group(console: Console, group: QueryGroup, result: QueryResult) -> N
     for note in notes:
         console.print(f"[dim]{note}[/dim]")
     console.print()
+
+
+def _coverage_note(group: QueryGroup) -> str:
+    details = [
+        f"{label} {', '.join(names)}"
+        for label, names in (
+            ("searched", group.searched_sources),
+            ("incomplete or recent", group.partial_sources),
+            ("never searched", group.unsearched),
+        )
+        if names
+    ]
+    if group.coverage is not Coverage.searched:
+        details.append("search again to be sure")
+    elif group.gap:
+        details.append("a real gap")
+    return f"coverage {group.coverage.value}" + (f": {', '.join(details)}" if details else "")
 
 
 def _cloud(card: SceneCard) -> str:

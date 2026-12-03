@@ -14,11 +14,12 @@ from atlas.archive import (
     IndexVersionError,
     SavedLayer,
     SceneIndex,
+    SearchRecord,
     UpsertStats,
 )
 from atlas.archive.index import with_source_defaults
 from atlas.cli.download import DownloadReport, read_aoi
-from atlas.compile.product import SceneCatalog
+from atlas.compile.product import SceneCatalog, SourceScenes
 from atlas.data.base import DataPullClient
 from atlas.data.sources.fldas import FldasClient
 
@@ -62,11 +63,12 @@ def index_pull(
     report: DownloadReport,
     clients: Mapping[str, DataPullClient],
 ) -> PullIndexSummary | None:
-    """Add a pull's scenes, and the layers it saved, to ``<out>/index.sqlite``.
+    """Add a pull's scenes, the layers it saved, and its searches to ``<out>/index.sqlite``.
 
-    Scenes from failed searches and FLDAS tables are left out. Returns None when
-    there was nothing to record. An index failure is returned, never raised: the
-    pull's own record is the manifest, so indexing must not fail a pull.
+    Scenes from failed searches and FLDAS tables are left out; their searches are
+    still recorded. Returns None when there was nothing to record. An index
+    failure is returned, never raised: the pull's own record is the manifest, so
+    indexing must not fail a pull.
     """
     saved: dict[tuple[str, str], list[SavedLayer]] = defaultdict(list)
     for item in report.outcomes:
@@ -83,14 +85,47 @@ def index_pull(
         if src.error is None and not isinstance(clients.get(src.source), FldasClient)
         for scene in src.scenes
     ]
-    if not entries:
+    searches = [
+        _search_record(catalog, src, clients.get(src.source))
+        for src in catalog.sources
+        if not isinstance(clients.get(src.source), FldasClient)
+    ]
+    if not entries and not searches:
         return None
     path = out_dir / INDEX_FILENAME
     try:
         with SceneIndex(path) as index:
-            return PullIndexSummary(path, index.upsert(entries))
+            stats = index.upsert(entries)
+            index.record_searches(searches)
+            return PullIndexSummary(path, stats)
     except (sqlite3.Error, OSError, ValueError, IndexVersionError) as exc:
         return PullIndexSummary(path, error=f"{type(exc).__name__}: {exc}")
+
+
+def _search_record(
+    catalog: SceneCatalog, src: SourceScenes, client: DataPullClient | None
+) -> SearchRecord:
+    request = catalog.request
+    reason: str | None = None
+    if src.error is not None:
+        reason = "failed"
+    elif src.next_cursor is not None or src.next_cursor_unavailable is not None:
+        reason = "more pages"
+    elif request.limit is not None and len(src.scenes) >= request.limit:
+        reason = "limit reached"
+    elif request.polygon is not None:
+        reason = "polygon"  # only its envelope is recorded
+    return SearchRecord(
+        source=src.source,
+        satellite=(_satellite(client) or "").lower(),
+        bbox=request.bbox,
+        start=request.start_date,
+        end=request.end_date,
+        complete=reason is None,
+        reason=reason,
+        min_cloud_cover=request.min_cloud_cover,
+        max_cloud_cover=request.max_cloud_cover,
+    )
 
 
 def _satellite(client: DataPullClient | None) -> str | None:
