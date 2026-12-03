@@ -2,15 +2,20 @@
 
 Three sessions drove the real Rust TUI (`uv run atlas`, tmux, 140x45 with one
 resize to 100x30, real OpenRouter key) through the tasks below. **Provenance:**
-the `before/` captures (`flood-`, `burn-`, `ndvi-`) are live-model runs. The
-per-fix `fix*-before.txt` / `fix*-after.txt` pairs were regenerated against the
-final binary and the pre-fix binary (origin/main Python for the before side). All
-five pairs are live runs: fixes 1, 2 and 5 drive a live-model `bash sleep 120`
-(cancel with Esc, then Ctrl+R), fix 4 a live-model pair of parallel
-`get_satellite_data` calls, and fix 3 `/artifacts` on the real backend over a
-workspace with seeded analysis files (no model call needed). The live fix 1 run
-also found that a cancelled `bash` returns a normal result (`Command cancelled`),
-which the TUI now recognises. Fixes 1, 2 and 5 share one live `sleep 120` session per side (fix1-after, fix2-after and fix5-after come from one session; fix1/2/5-before from one pre-fix session), so those pairs are focused views of the same run. fix2-before shows the pre-Ctrl+R state without the footer hint. Captures are in
+the `before/` captures (`flood-`, `burn-`, `ndvi-`) are live-model runs.
+The per-fix `fix*-before.txt` / `fix*-after.txt` pairs compare two builds:
+- Before: the pre-fix `atlas-tui` binary with origin/main Python.
+- After: `tui/target/debug/atlas-tui` built after the last `tui/src` edit,
+  with the Python of commit b82375c (all recaptured after it; the binary is newer than every `tui/src` file).
+- Live-model runs (deepseek via OpenRouter): fixes 1, 2 and 5 (`bash sleep 180`,
+  cancel with Esc, then Ctrl+R) and fix 4 (two parallel `get_satellite_data` calls).
+- Real backend, no model call: fix 3 (`/artifacts` over a seeded workspace).
+- The `~` shortening in `/artifacts` is not visible in any capture (the
+  workspace is under /private/tmp); a unit test covers it.
+- A cancelled `bash` returns a normal result (`Command cancelled`); the TUI now recognises it.
+- Fixes 1, 2 and 5 are focused crops of one live session per side.
+- `idle-ctrlr-after.txt` shows Ctrl+R on a fresh idle session (the "nothing to resume" notice).
+Captures are in
 `local/pr-evidence/tui-ux/before/` (gitignored; named `flood-NN`, `burn-NN`,
 `ndvi-NN`, `.txt`). Frictions seen in more than one task are merged and ranked by
 severity x frequency x user impact. Source pointers were checked against
@@ -38,7 +43,7 @@ The most-hit friction of all three sessions. A `get_satellite_data` call ran for
 1-10+ minutes with only a spinner and an elapsed timer: no bytes, files or scenes
 done, so the user cannot tell a slow download from a hung one. Esc took 50-110 s
 to take effect because the download loop does not poll the cancel scope, and one
-retry ran past 10 minutes before the 600 s cap stopped it. Items 3, 6 and 17 are
+retry ran past 10 minutes before the 600 s cap stopped it. Items 3, 6 and 11 are
 the visible and agent-side parts of this one problem.
 Captures: `flood-05-download`, `flood-10-esc-once`, `burn-07-fetching3`,
 `ndvi-05-fetching-12s`, `ndvi-17-over-600s`.
@@ -91,7 +96,7 @@ Fix: one notice that is replaced (not appended) when the turn ends; collapse
 kept. (Done: one notice, "Stopped at your request; conversation kept"; the
 backend's duplicate response text is suppressed.) Backend (out of scope here): poll the cancel flag between download chunks.
 
-### 4. Ctrl+R "resume" is a silent no-op after a user cancel (high, 3/3)
+### 4. Ctrl+R "resume" is a silent no-op after a user cancel (high, 3/3) — FIXED (fix 2)
 
 **Status: fixed (top-5 fix 2), TUI and backend.** The backend now accepts
 `resume` after a user cancel (`AgentSession._advance` sets `interrupted` from
@@ -112,7 +117,7 @@ shows a transient "nothing to resume after a cancel or limit stop" footer hint (
 `ctrl_r_resumes_after_cancel_and_explains_when_idle`. Captures:
 `local/pr-evidence/tui-ux/fix2-before.txt`, `fix2-after.txt`.
 
-The help overlay advertises Ctrl+R for an interrupted turn, but
+**Original problem and fix plan.** The help overlay advertises Ctrl+R for an interrupted turn, but
 `tui/src/input.rs`  only fires when `status == Status::Stopped`, and a
 user cancel ends in `Status::Ready`. No message, no hint in the footer.
 Captures: `flood-16-ctrl-r`, `burn-14-ctrl_r`, `ndvi-14-ctrl-r`.
@@ -157,6 +162,9 @@ Fixed: `tool_summary` now gives `get_satellite_data` a source, date range and
 location summary, and `ToolEntry::collapsed_label` falls back to an argument
 summary when the summary is empty. Progress events remain deferred.
 
+Side note from the fix 4 capture: a failed fetch shows a stray `- (arguments):` header in
+its error row (validation error wording); not addressed here.
+
 ### 7. Stale tok/s and unlabelled footer numbers (medium, 3/3) — PARTLY FIXED (fix 5)
 
 Fixed: stale tok/s and spend (now labelled "spent $"). Deferred: the
@@ -199,7 +207,7 @@ Files: `tui/src/render/transcript.rs`, `tui/src/render/mod.rs`.
 Captures: `flood-03-first-progress`, `ndvi-16-resize-100x30`.
 Severity: medium. Fix: drop the blank row between collapsed tool rows and bottom-anchor short transcripts. Deferred.
 
-### 17. Agent-side issues (not TUI, flagged for the PR text) (medium, 3/3; listed here with the other medium items)
+### 11. Agent-side issues (not TUI, flagged for the PR text) (medium, 3/3) — DEFERRED (backend)
 
 Whole-file downloads for small windows (~1-3 GB), 600 s cap not firing on one
 retry, chips left without sidecars after a cancel, `prepare_stack` scene-id
@@ -209,7 +217,7 @@ mismatch, 429s without visible retry, NDVI figure x-axis shows only the year,
 for this PR (no backend changes).
 Fix: stream-window downloads, honour the 600 s cap on retries, write sidecars before the chip. Deferred (backend).
 
-### 11. Thought blocks: uncapped expansion, selection lands on thoughts (low, 3/3)
+### 12. Thought blocks: uncapped expansion, selection lands on thoughts (low, 3/3)
 
 Expanded thoughts dump up to 178 lines; Shift+Up selects thoughts before tools.
 Files: `tui/src/app.rs` (`select_expandable`, `toggle_selected`),
@@ -217,7 +225,7 @@ Files: `tui/src/app.rs` (`select_expandable`, `toggle_selected`),
 `burn-26-expand_tool`, `ndvi-07-expand-running`.
 Severity: low. Fix: cap expanded thoughts at ~30 lines with a 'more' marker; skip thoughts in Shift+Up. Deferred.
 
-### 12. Right-edge text/scrollbar collision and resize artifacts (low, 3/3)
+### 13. Right-edge text/scrollbar collision and resize artifacts (low, 3/3)
 
 Long paths touch the scrollbar column; after a resize stray border glyphs
 remain. Files: `tui/src/markdown.rs`, `tui/src/render/transcript.rs` (Scrollbar
@@ -225,23 +233,23 @@ remain. Files: `tui/src/markdown.rs`, `tui/src/render/transcript.rs` (Scrollbar
 `burn-11-resize100x30`.
 Severity: low. Fix: wrap markdown at width minus the scrollbar column; clear the terminal on resize. Deferred.
 
-### 13. Help overlay: tools as labels only, clipped, "Ctrl+" typo (low, 3/3)
+### 14. Help overlay: tools as labels only, clipped, "Ctrl+" typo (low, 3/3)
 
 Files: `tui/src/render/overlays.rs`, `tui/src/commands.rs`.
 Captures: `flood-02-help`, `ndvi-02-help`, `ndvi-03-help-scroll`.
 Severity: low. Fix: show one-line tool descriptions, scroll the overlay, fix the 'Ctrl+' typo. Deferred.
 
-### 14. Startup shows a blank screen for several seconds; long workspace path in banner (low, 2/3)
+### 15. Startup shows a blank screen for several seconds; long workspace path in banner (low, 2/3)
 
 Files: `tui/src/render/mod.rs`, `tui/src/process.rs`. Capture: `flood-01-startup`.
 Severity: low. Fix: draw the banner before the backend is ready with a 'starting' status; elide the middle of long paths. Deferred.
 
-### 15. Composer: Esc cancels the turn instead of clearing a draft; Ctrl+U unbound (low, 1/3)
+### 16. Composer: Esc cancels the turn instead of clearing a draft; Ctrl+U unbound (low, 1/3)
 
 Files: `tui/src/input.rs`, `tui/src/render/composer.rs`. Capture: `burn-12-esc1`.
 Severity: low. Fix: Esc clears a non-empty draft first, cancels only on an empty one; bind Ctrl+U. Deferred.
 
-### 16. Alt-screen only, no scrollback after quit (low, 1/3)
+### 17. Alt-screen only, no scrollback after quit (low, 1/3)
 
 Files: `tui/src/main.rs` (alternate screen). Capture: `ndvi-23-final-scrollback`.
 Severity: low. Fix: print a transcript summary to the main screen on quit. Deferred.
@@ -266,7 +274,7 @@ list-handler change).
    distinguishable (item 6). Files: `tui/src/app.rs`,
    `tui/src/render/transcript.rs`. *Operator may defer the Python-side summary
    for satellite tools; the TUI fallback from `arguments` is the minimum.*
-5. **(done) tok/s only while streaming; spend labelled** (item 7). Files:
+5. **(partly done) tok/s only while streaming; spend labelled** (item 7; the context-meter denominator is deferred). Files:
    `tui/src/app.rs` (`StreamThroughput::displayed`), `tui/src/render/status.rs`.
 
 ### After-capture reproduction
