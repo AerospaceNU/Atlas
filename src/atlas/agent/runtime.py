@@ -526,6 +526,7 @@ class Agent:
         on_thought: Callable[[str, float | None], None] | None = None,
         on_content_delta: Callable[[str], None] | None = None,
         on_thought_delta: Callable[[str], None] | None = None,
+        on_stream_tps: Callable[[float], None] | None = None,
         on_tool_start: Callable[[str, str, str], None] | None = None,
         on_tool_output: Callable[[str, str], None] | None = None,
         on_model_call: Callable[[ModelCall], None] | None = None,
@@ -582,6 +583,7 @@ class Agent:
                 on_thought=on_thought,
                 on_content_delta=on_content_delta,
                 on_thought_delta=on_thought_delta,
+                on_stream_tps=on_stream_tps,
                 on_tool_start=on_tool_start,
                 on_tool_output=on_tool_output,
                 on_model_call=on_model_call,
@@ -601,6 +603,7 @@ class Agent:
         on_thought: Callable[[str, float | None], None] | None,
         on_content_delta: Callable[[str], None] | None = None,
         on_thought_delta: Callable[[str], None] | None = None,
+        on_stream_tps: Callable[[float], None] | None = None,
         on_tool_start: Callable[[str, str, str], None] | None = None,
         on_tool_output: Callable[[str, str], None] | None = None,
         on_model_call: Callable[[ModelCall], None] | None = None,
@@ -658,6 +661,7 @@ class Agent:
                 compaction,
                 on_content_delta=on_content_delta,
                 on_thought_delta=on_thought_delta,
+                on_stream_tps=on_stream_tps,
                 should_cancel=scope.cancelled,
                 cancel_event=cancel_event,
             )
@@ -952,6 +956,7 @@ class Agent:
         messages: list[ChatMessage],
         on_content_delta: Callable[[str], None] | None,
         on_thought_delta: Callable[[str], None] | None,
+        on_stream_tps: Callable[[float], None] | None,
         should_cancel: Callable[[], bool] | None,
     ) -> ModelResponse:
         if self._complete_params is None:
@@ -963,6 +968,7 @@ class Agent:
         for name, val in (
             ("on_content_delta", on_content_delta),
             ("on_thought_delta", on_thought_delta),
+            ("on_stream_tps", on_stream_tps),
             ("should_cancel", should_cancel),
         ):
             if name in self._complete_params:
@@ -979,6 +985,7 @@ class Agent:
         *,
         on_content_delta: Callable[[str], None] | None = None,
         on_thought_delta: Callable[[str], None] | None = None,
+        on_stream_tps: Callable[[float], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> ModelResponse | AgentRun:
@@ -993,7 +1000,11 @@ class Agent:
             try:
                 with tool_execution_scope(cancel_event=cancel_event):
                     return self._call_model(
-                        messages, on_content_delta, on_thought_delta, should_cancel
+                        messages,
+                        on_content_delta,
+                        on_thought_delta,
+                        on_stream_tps,
+                        should_cancel,
                     )
             except BaseException as exc:
                 if isinstance(exc, Cancelled):

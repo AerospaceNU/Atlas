@@ -13,6 +13,7 @@ use ratatui::Frame;
 use tui_textarea::TextArea;
 use unicode_width::UnicodeWidthStr;
 
+use crate::app::{clean_tool_summary, tool_display_name};
 use crate::markdown::{style_diff_lines, wrap_plain};
 use crate::protocol::{PermissionDecision, PermissionPayload};
 use crate::render::composer::render_textarea;
@@ -59,24 +60,26 @@ impl PermissionPrompt {
 
     pub fn body_plain(&self) -> String {
         let p = &self.payload;
+        let (summary, _) = clean_tool_summary(&p.tool, &p.summary);
         match (
             p.preview.is_empty(),
-            p.summary.is_empty()
+            summary.is_empty()
                 || matches!(p.tool.as_str(), "bash" | "bash_tool")
-                || p.preview.contains(&p.summary),
+                || p.preview.contains(summary),
         ) {
-            (true, _) => p.summary.clone(),
+            (true, _) => summary.to_string(),
             (false, true) => p.preview.clone(),
-            (false, false) => format!("{}\n{}", p.summary, p.preview),
+            (false, false) => format!("{summary}\n{}", p.preview),
         }
     }
 
     fn preview_lines(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         let p = &self.payload;
+        let (summary, _) = clean_tool_summary(&p.tool, &p.summary);
         match p.preview_kind.as_str() {
             "diff" if !p.preview.is_empty() => {
-                let head = (!p.summary.is_empty())
-                    .then(|| Line::from(Span::styled(p.summary.clone(), theme.bold(theme.fg))));
+                let head = (!summary.is_empty())
+                    .then(|| Line::from(Span::styled(summary.to_string(), theme.bold(theme.fg))));
                 head.into_iter()
                     .chain(style_diff_lines(&p.preview, width, theme))
                     .collect()
@@ -123,7 +126,7 @@ impl PermissionPrompt {
         let title = Line::from(vec![
             Span::styled(" Approval required ", theme.bold(theme.yellow)),
             Span::styled(
-                format!("· {} ", self.payload.tool),
+                format!("· {} ", tool_display_name(&self.payload.tool)),
                 theme.fg(theme.fg_secondary),
             ),
         ]);

@@ -436,6 +436,12 @@ def _handle_turn(session: AgentSession, emit: EmitFn, text: Any) -> None:
         "on_thought": on_thought,
         "on_content_delta": lambda chunk: emit({"type": "content_delta", "text": chunk}),
         "on_thought_delta": on_thought_delta,
+        "on_stream_tps": lambda tps: emit(
+            {
+                "type": "status",
+                "status": {**session.status_snapshot(), "tokens_per_second": round(tps, 1)},
+            }
+        ),
         "on_tool_start": lambda cid, name, summary: emit(
             {"type": "tool_start", "call_id": cid, "name": name, "summary": summary}
         ),

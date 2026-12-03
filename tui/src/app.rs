@@ -12,8 +12,8 @@ use crate::commands::{completions_for, fuzzy_filter, CompletionList};
 use crate::history::PromptHistory;
 use crate::markdown::render_markdown;
 use crate::protocol::{
-    clip_chars, format_duration, CatalogEntry, DonePayload, ErrorPayload, ReplayMessage,
-    ServerMessage, SessionInfo, StatusSnapshot, StepPayload,
+    clip_chars, format_duration, format_elapsed, CatalogEntry, DonePayload, ErrorPayload,
+    ReplayMessage, ServerMessage, SessionInfo, StatusSnapshot, StepPayload,
 };
 use crate::selection::TextSelection;
 use crate::theme::Theme;
@@ -35,19 +35,113 @@ const COOPERATIVE_TOOLS: [&str; 10] = [
     "export_geotiff",
 ];
 
+/// Human-readable label for a registered tool name (never exposes raw `snake_case`).
+pub fn tool_display_name(raw: &str) -> String {
+    match raw {
+        "bash" | "bash_tool" => return "Run command".into(),
+        "read_file" | "read_files" => return "Read".into(),
+        "write_file" => return "Write".into(),
+        "edit_file" | "patch_file" => return "Edit".into(),
+        "apply_patch" => return "Apply patch".into(),
+        "ls" => return "List files".into(),
+        "glob" => return "Find files".into(),
+        "grep" => return "Search".into(),
+        "outline" => return "Outline".into(),
+        "find_references" => return "Find references".into(),
+        "run_tests" => return "Run tests".into(),
+        "diagnostics" => return "Diagnostics".into(),
+        "git_status" => return "Git status".into(),
+        "git_diff" => return "Git diff".into(),
+        "git_commit" => return "Git commit".into(),
+        "web_fetch" => return "Fetch web page".into(),
+        "update_plan" => return "Update plan".into(),
+        "read_plan" => return "Read plan".into(),
+        "jobs" => return "Background jobs".into(),
+        "list_tools" => return "List tools".into(),
+        "spawn_agent" => return "Subagent".into(),
+        "use_skill" => return "Use skill".into(),
+        "author_skill" => return "Draft skill".into(),
+        "satellite_guide" => return "Satellite guide".into(),
+        "get_satellite_data" => return "Fetch satellite data".into(),
+        "prepare_stack" => return "Prepare stack".into(),
+        "inspect_stack" => return "Inspect stack".into(),
+        "band_math" => return "Band math".into(),
+        "classify" => return "Classify".into(),
+        "change_detect" => return "Detect change".into(),
+        "area_table" => return "Area table".into(),
+        "composite" => return "Composite".into(),
+        "time_series" => return "Time series".into(),
+        "render_map" => return "Render map".into(),
+        "export_geotiff" => return "Export GeoTIFF".into(),
+        "spectral_indices" => return "Spectral indices".into(),
+        "rsicc_tool" => return "Compare imagery".into(),
+        "cloud_mask" | "mask_clouds" => return "Cloud mask".into(),
+        "burn_severity" => return "Burn severity".into(),
+        "water_extent" => return "Water extent".into(),
+        "sar_flood" => return "SAR flood".into(),
+        "rgb_change" => return "RGB change".into(),
+        "segment_landcover" => return "Land cover".into(),
+        "burn_scar" => return "Burn scar".into(),
+        "flood_mask" => return "Flood mask".into(),
+        "" | "tool" => return "Tool".into(),
+        _ => {}
+    }
+    let words = raw.trim().replace('_', " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => "Tool".into(),
+    }
+}
+
+/// Strips leading raw tool-name and redundant verb prefixes from a tool summary.
+pub fn clean_tool_summary<'a>(tool: &str, raw_summary: &'a str) -> (&'a str, bool) {
+    let raw = raw_summary.trim();
+    let stripped = raw
+        .strip_prefix(&format!("{tool}:"))
+        .or_else(|| raw.strip_prefix(&format!("{tool} ")))
+        .map(str::trim)
+        .unwrap_or_else(|| if raw == tool { "" } else { raw });
+    if matches!(tool, "bash" | "bash_tool") {
+        if let Some(rest) = stripped.strip_prefix("run in background:") {
+            return (rest.trim(), true);
+        }
+        if let Some(rest) = stripped.strip_prefix("run:") {
+            return (rest.trim(), false);
+        }
+    } else if tool == "run_tests" {
+        if let Some(rest) = stripped.strip_prefix("run:") {
+            return (rest.trim(), false);
+        }
+    } else if tool == "git_commit" {
+        if let Some(rest) = stripped.strip_prefix("git commit:") {
+            return (rest.trim(), false);
+        }
+    } else if tool == "spawn_agent" {
+        if let Some(rest) = stripped.strip_prefix("spawn writing subagent:") {
+            return (rest.trim(), false);
+        }
+    }
+    (stripped, false)
+}
+
 /// Words the first Esc by what is running; never promises more than the tool class delivers.
 pub fn cancel_message(activity: &Option<Activity>) -> String {
     match activity {
-        Some(Activity::Thinking | Activity::Working | Activity::ToolCalling(_)) => {
-            "cancelling...".into()
-        }
+        Some(
+            Activity::Thinking
+            | Activity::Responding
+            | Activity::Working
+            | Activity::ToolCalling(_),
+        ) => "cancelling...".into(),
         Some(Activity::ToolExecuting(name)) => match name.as_str() {
             "bash" | "bash_tool" | "run_tests" => "cancelling the running command...".into(),
             tool if COOPERATIVE_TOOLS.contains(&tool) => {
                 "cancel requested; the tool stops at its next check".into()
             }
             other => format!(
-                "cancel requested; {other} is still running and the turn stops right after it returns"
+                "cancel requested; {} is still running and the turn stops right after it returns",
+                tool_display_name(other)
             ),
         },
         None => "cancel requested; the turn stops at the next step".into(),
@@ -80,6 +174,7 @@ pub enum Status {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Activity {
     Thinking,
+    Responding,
     Working,
     ToolCalling(String),
     ToolExecuting(String),
@@ -123,13 +218,12 @@ pub struct ToolEntry {
 impl ToolEntry {
     pub fn collapsed_label(&self) -> String {
         let d = &self.data;
-        let mut s = d.name.clone();
-        let raw = d.summary.trim();
-        let cleaned = raw
-            .strip_prefix(&format!("{}:", d.name))
-            .or_else(|| raw.strip_prefix(&format!("{} ", d.name)))
-            .map(str::trim)
-            .unwrap_or_else(|| if raw == d.name { "" } else { raw });
+        let (cleaned, in_background) = clean_tool_summary(&d.name, &d.summary);
+        let mut s = if in_background {
+            "Run in background".into()
+        } else {
+            tool_display_name(&d.name)
+        };
         let summary = clip_chars(cleaned, 60);
         if !summary.is_empty() {
             s.push(' ');
@@ -211,6 +305,73 @@ impl TranscriptEntry {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct StreamThroughput {
+    pub started: Option<Instant>,
+    pub chars: usize,
+    pub live_tps: Option<f64>,
+    pub last_tps: Option<f64>,
+}
+
+impl StreamThroughput {
+    pub fn note_delta(&mut self, text: &str, now: Instant) {
+        let count = text.chars().count();
+        if count == 0 {
+            return;
+        }
+        let started = *self.started.get_or_insert(now);
+        self.chars = self.chars.saturating_add(count);
+        self.refresh(started, now);
+    }
+
+    pub fn tick(&mut self, now: Instant) {
+        if let Some(started) = self.started {
+            self.refresh(started, now);
+        }
+    }
+
+    fn refresh(&mut self, started: Instant, now: Instant) {
+        let elapsed = now.saturating_duration_since(started).as_secs_f64();
+        if elapsed >= 0.15 && self.chars >= 4 {
+            let tps = (self.chars as f64 / 4.0) / elapsed;
+            if tps.is_finite() && tps > 0.0 {
+                self.live_tps = Some(tps);
+                self.last_tps = Some(tps);
+            }
+        }
+    }
+
+    pub fn end_stream(&mut self) {
+        self.started = None;
+        self.chars = 0;
+        self.live_tps = None;
+    }
+
+    pub fn record_status(&mut self, tps: Option<f64>, streaming_model: bool) {
+        if let Some(v) = tps.filter(|t| t.is_finite() && *t > 0.0) {
+            self.last_tps = Some(v);
+            if streaming_model && self.started.is_none() {
+                self.live_tps = Some(v);
+            }
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn displayed(&self, fallback: Option<f64>) -> (Option<f64>, bool) {
+        if let Some(live) = self.live_tps.filter(|t| t.is_finite() && *t > 0.0) {
+            return (Some(live), true);
+        }
+        let held = self
+            .last_tps
+            .or(fallback)
+            .filter(|t| t.is_finite() && *t > 0.0);
+        (held, false)
+    }
+}
+
 #[derive(Default)]
 pub struct App {
     pub workspace: PathBuf,
@@ -218,6 +379,7 @@ pub struct App {
     pub tools: Vec<String>,
     pub key_set: bool,
     pub status_snapshot: StatusSnapshot,
+    pub throughput: StreamThroughput,
     pub transcript: Vec<TranscriptEntry>,
     pub composer: TextArea<'static>,
     pub prompt_history: PromptHistory,
@@ -274,6 +436,46 @@ impl App {
 
     pub fn in_flight(&self) -> bool {
         matches!(self.status, Status::Waiting)
+    }
+
+    /// True when the bottom activity bar should render (suppressed if the live
+    /// transcript already shows an active thinking or running-tool spinner).
+    pub fn show_activity_bar(&self) -> bool {
+        if !self.in_flight() {
+            return false;
+        }
+        let streaming_thought = self.transcript.iter().any(|e| {
+            matches!(
+                e,
+                TranscriptEntry::Thought {
+                    streaming: true,
+                    ..
+                }
+            )
+        });
+        if streaming_thought
+            && matches!(
+                self.activity,
+                None | Some(Activity::Thinking | Activity::Working)
+            )
+        {
+            return false;
+        }
+        let running_tool = self
+            .transcript
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::Tool(t) if t.running));
+        if running_tool && matches!(self.activity, Some(Activity::ToolExecuting(_))) {
+            return false;
+        }
+        true
+    }
+
+    pub fn elapsed_suffix(&self) -> Option<String> {
+        self.activity_since
+            .map(|since| since.elapsed().as_secs())
+            .filter(|&secs| secs >= 5)
+            .map(format_elapsed)
     }
 
     /// Sets the activity; the elapsed clock restarts only when it changes.
@@ -427,8 +629,14 @@ impl App {
         (self.unseen_output, self.dirty) = (self.unseen_output && !bottom, true);
     }
 
+    pub fn displayed_tps(&self) -> (Option<f64>, bool) {
+        self.throughput
+            .displayed(self.status_snapshot.tokens_per_second)
+    }
+
     pub fn reset_conversation(&mut self) {
         self.transcript.clear();
+        self.throughput.reset();
         (self.status, self.waiting_from_stopped, self.cancel_stage) = (Status::Ready, false, 0);
         self.set_activity(None);
         (self.pending_permission, self.selected) = (None, None);
@@ -440,6 +648,7 @@ impl App {
         if !std::mem::replace(&mut self.session_open, false) {
             return;
         }
+        self.throughput.end_stream();
         self.set_activity(None);
         (
             self.pending_permission,
@@ -474,6 +683,15 @@ impl App {
         })?
     }
 
+    fn adopt_status(&mut self, mut status: StatusSnapshot, streaming_model: bool) {
+        self.throughput
+            .record_status(status.tokens_per_second, streaming_model);
+        if status.tokens_per_second.is_none() {
+            status.tokens_per_second = self.throughput.last_tps;
+        }
+        self.status_snapshot = status;
+    }
+
     fn adopt_meta(
         &mut self,
         mut st: StatusSnapshot,
@@ -490,6 +708,8 @@ impl App {
         if st.active_skills.is_empty() {
             st.active_skills = skills;
         }
+        self.throughput.reset();
+        self.throughput.record_status(st.tokens_per_second, false);
         self.status_snapshot = st;
     }
 
@@ -512,6 +732,7 @@ impl App {
             }
             S::Phase { phase, detail } => self.apply_phase(&phase, detail.as_deref().unwrap_or("")),
             S::ThoughtDelta { text } if !text.is_empty() => {
+                self.throughput.note_delta(&text, Instant::now());
                 match self.transcript.last_mut() {
                     Some(E::Thought {
                         text: b,
@@ -530,8 +751,15 @@ impl App {
                 self.unseen_output |= !self.follow;
             }
             S::ContentDelta { text } if !text.is_empty() => {
+                self.throughput.note_delta(&text, Instant::now());
                 if let Some(E::Thought { streaming, .. }) = self.transcript.last_mut() {
                     *streaming = false;
+                }
+                if matches!(
+                    self.activity,
+                    None | Some(Activity::Thinking | Activity::Working)
+                ) {
+                    self.set_activity(Some(Activity::Responding));
                 }
                 match self.transcript.last_mut() {
                     Some(E::Assistant {
@@ -553,6 +781,8 @@ impl App {
                 summary,
             } => {
                 self.finalize_streams();
+                self.throughput.end_stream();
+                self.set_activity(Some(Activity::ToolExecuting(name.clone())));
                 let data = StepPayload {
                     call_id,
                     name,
@@ -575,6 +805,7 @@ impl App {
             }
             S::Step(s) => self.apply_step(*s),
             S::PermissionRequest(p) => {
+                self.throughput.end_stream();
                 self.pending_permission = Some(PermissionPrompt::new(*p));
                 self.status = Status::Waiting;
                 self.set_activity(None);
@@ -583,7 +814,9 @@ impl App {
                 if std::mem::take(&mut self.compacting) {
                     self.push_notice("context compacted", false);
                 }
-                self.status_snapshot = status;
+                let streaming_model =
+                    self.in_flight() && !matches!(self.activity, Some(Activity::ToolExecuting(_)));
+                self.adopt_status(status, streaming_model);
             }
             S::Done(d) => self.apply_done(*d),
             S::Compacted { compaction, status } => {
@@ -593,7 +826,7 @@ impl App {
                     || status.context_limit.is_some()
                 {
                     let prev_model = self.status_snapshot.model.clone();
-                    self.status_snapshot = status;
+                    self.adopt_status(status, false);
                     if self.status_snapshot.model.is_empty() {
                         self.status_snapshot.model = prev_model;
                     }
@@ -675,7 +908,11 @@ impl App {
                     status.model = model.clone();
                 }
                 status.context_limit = status.context_limit.or(context_length);
-                (self.status_snapshot, self.mode) = (status, Mode::Compose);
+                if self.status_snapshot.model != status.model {
+                    self.throughput.reset();
+                }
+                self.adopt_status(status, false);
+                self.mode = Mode::Compose;
                 self.push_notice(format!("model {model}"), false);
             }
             S::List {
@@ -707,7 +944,7 @@ impl App {
                 cleared,
                 status,
             } => {
-                self.status_snapshot = status;
+                self.adopt_status(status, false);
                 let msg = match (cleared, text.is_empty()) {
                     (true, _) => "goal cleared".into(),
                     (_, true) => "no goal set".into(),
@@ -721,7 +958,7 @@ impl App {
                 note,
                 status,
             } => {
-                self.status_snapshot = status;
+                self.adopt_status(status, false);
                 if !name.is_empty() && !self.known_skills.contains(&name) {
                     self.known_skills.push(name.clone());
                 }
@@ -783,7 +1020,7 @@ impl App {
                 mut status,
             } => {
                 status.yolo_enabled = enabled;
-                self.status_snapshot = status;
+                self.adopt_status(status, false);
                 if enabled {
                     self.pending_permission = None;
                 }
@@ -800,11 +1037,21 @@ impl App {
 
     fn apply_phase(&mut self, phase: &str, d: &str) {
         let next = match phase {
-            "thinking" => Some(Activity::Thinking),
-            "working" => Some(Activity::Working),
+            "thinking" => {
+                self.throughput.end_stream();
+                Some(Activity::Thinking)
+            }
+            "working" => {
+                self.throughput.end_stream();
+                Some(Activity::Working)
+            }
             "tool_calling" => Some(Activity::ToolCalling(d.into())),
-            "tool_executing" => Some(Activity::ToolExecuting(d.into())),
+            "tool_executing" => {
+                self.throughput.end_stream();
+                Some(Activity::ToolExecuting(d.into()))
+            }
             "idle" => {
+                self.throughput.end_stream();
                 if std::mem::take(&mut self.compacting) && !d.is_empty() {
                     self.push_notice(d, false);
                 }
@@ -816,6 +1063,7 @@ impl App {
     }
 
     fn apply_step(&mut self, mut s: StepPayload) {
+        self.throughput.end_stream();
         if self
             .pending_permission
             .as_ref()
@@ -842,13 +1090,15 @@ impl App {
 
     fn apply_done(&mut self, d: DonePayload) {
         use TranscriptEntry as E;
+        self.throughput.end_stream();
         self.set_activity(None);
         (
             self.status_notice,
             self.pending_permission,
             self.cancel_stage,
         ) = (None, None, 0);
-        (self.waiting_from_stopped, self.status_snapshot) = (false, d.status);
+        self.waiting_from_stopped = false;
+        self.adopt_status(d.status, false);
         let has_thought = self
             .transcript
             .iter()
@@ -914,6 +1164,7 @@ impl App {
     }
 
     fn apply_error(&mut self, e: ErrorPayload) {
+        self.throughput.end_stream();
         self.set_activity(None);
         (
             self.status_notice,
@@ -926,7 +1177,7 @@ impl App {
         }
         self.finalize_streams();
         if let Some(s) = e.status {
-            self.status_snapshot = s;
+            self.adopt_status(s, false);
         }
         let mut detail = format!("error: {}", e.message);
         if let Some(c) = e.http_status {
