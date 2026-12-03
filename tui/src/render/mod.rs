@@ -91,7 +91,7 @@ fn draw_content(frame: &mut Frame<'_>, app: &mut App, theme: &Theme) -> Option<R
 
     let [t_area, act_area, pick_area, comp_area, stat_area] = Layout::vertical([
         Constraint::Min(1),
-        Constraint::Length(u16::from(app.in_flight())),
+        Constraint::Length(u16::from(app.show_activity_bar())),
         Constraint::Length(picker_rows(app)),
         Constraint::Length(composer_rows(app)),
         Constraint::Length(status_h),

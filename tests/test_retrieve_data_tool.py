@@ -13,9 +13,19 @@ from pydantic import ValidationError
 
 from atlas.agent.artifacts import LocalArtifactStore
 from atlas.agent.contracts import default_registry
+from atlas.agent.layout import project_data_dir
 from atlas.agent.tools.retrieve_data_tool import GetDataTool, GetDataToolInput
+from atlas.archive import Availability, LookupStatus, SceneIndex, make_index_id
 from atlas.cli.download import DownloadOutcome, DownloadReport
-from atlas.data.base import BBox, DataPullClient, PullRequest, PullResult, Scene, SceneKind
+from atlas.data.base import (
+    Asset,
+    BBox,
+    DataPullClient,
+    PullRequest,
+    PullResult,
+    Scene,
+    SceneKind,
+)
 from atlas.data.registry import SOURCES
 
 AOI = BBox(west=-71.12, south=42.32, east=-71.02, north=42.40)
@@ -603,3 +613,101 @@ def test_downloads_are_not_budgeted(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert "whole_file" not in calls[0] and "allow_whole_file" not in calls[0]
     runs = (tmp_path / ".atlas" / "analysis" / "runs.jsonl").read_text().splitlines()
     assert json.loads(runs[0])["bytes_fetched"] == 2 * 1024 * 1024
+
+
+# scene index
+
+
+def test_search_records_scenes_and_lists_their_index_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = FakePullClient([_scene(id="clear", collection="sentinel-2-l2a", cloud_cover=12.4)])
+    _use_clients(monkeypatch, {"sentinel2": client})
+    _no_download(monkeypatch)
+    store = LocalArtifactStore(tmp_path)
+
+    result = GetDataTool().run(
+        {"data_type": "optical", **WINDOW, **BOSTON, "sources": ["sentinel2"]}, store
+    )
+
+    index_id = make_index_id("sentinel2", "sentinel-2-l2a", "clear")
+    assert f"sentinel2 clear 2024-07-01 cloud 12% {index_id}" in result.text
+    assert "scene index .atlas/data/index.sqlite: 1 new, 0 refreshed" in result.text
+    with SceneIndex.at(project_data_dir(tmp_path)) as index:
+        assert index.lookup(index_id).status is LookupStatus.found
+
+
+def test_search_indexes_scenes_the_reply_leaves_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    props = [{"sat:relative_orbit": 8, "sat:orbit_state": s} for s in ("descending", "ascending")]
+    scenes = [
+        _scene(id=f"s{i}", kind=SceneKind.sar, source="sentinel1", collection="grd", properties=p)
+        for i, p in enumerate(props)
+    ]
+    _use_clients(monkeypatch, {"sentinel1": FakePullClient(scenes)})
+    _no_download(monkeypatch)
+    store = LocalArtifactStore(tmp_path)
+
+    result = GetDataTool().run(
+        {
+            "data_type": "sar",
+            **WINDOW,
+            **BOSTON,
+            "sources": ["sentinel1"],
+            "orbit": "8:descending",
+        },
+        store,
+    )
+
+    assert "s1" not in result.text.split("scenes:")[1]
+    assert "2 new, 0 refreshed" in result.text  # the orbit filter narrows the reply only
+
+
+def test_download_records_every_saved_layer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assets = {
+        key: Asset(href=f"https://example.com/{key}.tif", roles=["data"]) for key in ("B04", "B08")
+    }
+    scene = _scene(id="a", collection="sentinel-2-l2a", assets=assets)
+    _use_clients(monkeypatch, {"sentinel2": FakePullClient([scene])})
+
+    async def fake_download(scenes: list[Scene], out: Path, **_kwargs: Any) -> DownloadReport:
+        outcomes = []
+        for key in ("B04", "B08"):
+            path = out / "sentinel2" / f"a_{key}.tif"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"tif")
+            outcomes.append(
+                DownloadOutcome(
+                    source="sentinel2", scene_id="a", status="saved", path=path, asset_key=key
+                )
+            )
+        return DownloadReport(outcomes=outcomes)
+
+    monkeypatch.setattr(f"{MODULE}.download_assets", fake_download)
+    store = LocalArtifactStore(tmp_path)
+
+    result = GetDataTool().run(
+        {
+            "data_type": "optical",
+            **WINDOW,
+            **BOSTON,
+            "sources": ["sentinel2"],
+            "assets": ["red", "nir"],
+            "download": True,
+        },
+        store,
+    )
+
+    assert "scene index .atlas/data/index.sqlite: 1 new, 0 refreshed" in result.text
+    index_id = make_index_id("sentinel2", "sentinel-2-l2a", "a")
+    with SceneIndex.at(project_data_dir(tmp_path)) as index:
+        card = index.lookup(index_id, workspace=tmp_path).card
+    assert card is not None
+    for key in ("B04", "B08"):
+        layer = card.layers[key]
+        assert layer.availability is Availability.full
+        assert layer.locator is not None
+        assert layer.locator.key == f".atlas/data/sentinel2/a_{key}.tif"

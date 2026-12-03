@@ -7,7 +7,7 @@ from atlas.archive.card import SceneCard, make_index_id
 from atlas.archive.store import CardStore
 
 if TYPE_CHECKING:
-    from atlas.compile.product import SceneCatalog
+    from atlas.compile.product import SceneCatalog, SourceScenes
     from atlas.data.base import Scene
 
 
@@ -54,12 +54,7 @@ def cards_from_catalog(catalog: SceneCatalog) -> CardBatch:
         if src.error is not None:
             continue
         for scene in src.scenes:
-            updates: dict[str, str] = {}
-            if not scene.source and src.source:
-                updates["source"] = src.source
-            if not scene.collection and src.collection:
-                updates["collection"] = src.collection
-            filled = scene.model_copy(update=updates) if updates else scene
+            filled = with_source_defaults(scene, src)
             try:
                 card = SceneCard.from_scene(filled)
             except ValueError as exc:
@@ -69,6 +64,19 @@ def cards_from_catalog(catalog: SceneCatalog) -> CardBatch:
             built.pop(card.index_id, None)
             built[card.index_id] = card
     return CardBatch(cards=list(built.values()), skipped=skipped)
+
+
+def with_source_defaults(scene: Scene, src: SourceScenes) -> Scene:
+    """``scene`` with an empty ``source`` or ``collection`` taken from ``src``.
+
+    Some clients leave them empty; the source that returned the scene knows them.
+    """
+    updates: dict[str, str] = {}
+    if not scene.source and src.source:
+        updates["source"] = src.source
+    if not scene.collection and src.collection:
+        updates["collection"] = src.collection
+    return scene.model_copy(update=updates) if updates else scene
 
 
 def record_catalog(store: CardStore, catalog: SceneCatalog) -> CardBatch:

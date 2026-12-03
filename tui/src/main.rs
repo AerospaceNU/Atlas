@@ -178,6 +178,7 @@ fn event_loop(
         if app.in_flight() && app.pending_permission.is_none() {
             if last_tick.elapsed() >= BUSY_POLL {
                 app.ticks = app.ticks.wrapping_add(1);
+                app.throughput.tick(Instant::now());
                 app.dirty = true;
                 last_tick = Instant::now();
             }

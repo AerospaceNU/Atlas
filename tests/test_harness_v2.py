@@ -1127,3 +1127,48 @@ def test_rpc_bash_streams_tool_output_delta_and_step_done_v2_017_fields(tmp_path
     assert done["compaction"]["occurred"] is False
     assert done["empty_replies"] == 0
     assert done["intent_nudges"] == 0
+
+
+def test_openrouter_model_emits_live_stream_tps_including_tool_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from atlas.agent import model as model_mod
+    from atlas.agent.model import ModelConfig, OpenRouterModel
+
+    chunks = [
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"write_file","arguments":""}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"path\\":\\"a.py\\",\\"content\\":\\"print(1234567890)\\"}"}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}}\n\n',
+        "data: [DONE]\n\n",
+    ]
+
+    class _FakeStreamResp:
+        def __init__(self) -> None:
+            self.status_code = 200
+            self.headers = {"content-type": "text/event-stream"}
+
+        def __enter__(self) -> _FakeStreamResp:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def iter_lines(self) -> Any:
+            yield from chunks
+
+    class _FakeClient:
+        def stream(self, *_a: Any, **_kw: Any) -> _FakeStreamResp:
+            return _FakeStreamResp()
+
+    clock = iter([10.0, 10.1, 10.1, 10.6, 10.9, 11.0, 11.1, 11.2])
+    monkeypatch.setattr(model_mod.time, "perf_counter", lambda: next(clock, 11.2))
+
+    samples: list[float] = []
+    m = OpenRouterModel(ModelConfig(model="m", api_key="k"), client=_FakeClient())
+    resp = m.complete(
+        [ChatMessage(role=Role.USER, content="hi")],
+        [],
+        on_stream_tps=samples.append,
+    )
+    assert len(resp.tool_calls) == 1
+    assert samples and samples[0] > 0.0

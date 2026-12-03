@@ -4,7 +4,7 @@ import argparse
 import sys
 from collections.abc import Callable, Sequence
 
-_ROOT = frozenset({"data", "indices", "models", "geo", "run", "-h", "--help"})
+_ROOT = frozenset({"data", "indices", "scenes", "models", "geo", "run", "-h", "--help"})
 _TUI_FLAGS = frozenset({"--workspace", "--repo", "--model", "--resume", "--approval", "--python"})
 _HELP = """examples:
   atlas                          open the agent TUI
@@ -14,6 +14,7 @@ _HELP = """examples:
   atlas geo guide workflow       satellite analysis guide
   atlas sentinel2 optical ...    search one collection
   atlas indices --red red.npy --nir nir.npy --out indices
+  atlas scenes --coords ... --date ...   query indexed scenes offline
 """
 _VALUE_FLAGS = frozenset(
     {
@@ -46,6 +47,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     from atlas.cli.indices import add_indices_parser, run_indices
     from atlas.cli.models import add_models_parser, run_models
     from atlas.cli.run import add_run_parser, run_run
+    from atlas.cli.scenes import add_scenes_parser, run_scenes
 
     tokens = _attach_negative_option_values(_inject_data_command(tokens))
     parser = argparse.ArgumentParser(
@@ -60,6 +62,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     add_models_parser(sub)
     add_geo_parser(sub)
     add_run_parser(sub)
+    add_scenes_parser(sub)
     args = parser.parse_args(tokens)
     handlers: dict[str, Callable[[argparse.Namespace], int]] = {
         "data": run_data,
@@ -67,6 +70,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "models": run_models,
         "geo": run_geo,
         "run": run_run,
+        "scenes": run_scenes,
     }
     handler = handlers.get(getattr(args, "_atlas_cmd", ""))
     if handler is not None:

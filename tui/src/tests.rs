@@ -19,7 +19,7 @@ use crate::process::ChildProcess;
 use crate::protocol::parse_line;
 use crate::render::draw;
 use crate::render::overlays::help_lines;
-use crate::render::status::dashboard_text;
+use crate::render::status::{dashboard_text, dashboard_text_width};
 use crate::theme::Theme;
 
 fn test_app() -> App {
@@ -156,7 +156,8 @@ fn streaming_tool_click_diff_colors_and_nonblocking_selection_work() {
     );
     let collapsed = text_of(&render(&mut app, 100, 24).0);
     assert!(
-        collapsed.contains("◆ edit_file src/atlas/agent/runtime.py (12ms)")
+        collapsed.contains("◆ Edit src/atlas/agent/runtime.py (12ms)")
+            && !collapsed.contains("edit_file")
             && !collapsed.contains("+after")
     );
 
@@ -176,7 +177,12 @@ fn streaming_tool_click_diff_colors_and_nonblocking_selection_work() {
         r#"{"type":"permission_request","id":"p1","tool":"bash_tool","summary":"run cargo test","preview":"cargo test","preview_kind":"command"}"#,
     );
     let modal = text_of(&render(&mut app, 100, 24).0);
-    assert!(modal.contains("Approval required") && modal.contains("cargo test"));
+    assert!(
+        modal.contains("Approval required")
+            && modal.contains("Run command")
+            && !modal.contains("bash_tool")
+            && modal.contains("cargo test")
+    );
 }
 
 #[cfg(unix)]
@@ -328,8 +334,8 @@ fn v017_tool_notes_cancel_clock_compaction_and_resume_work() {
     );
     let collapsed = text_of(&render(&mut app, 90, 24).0);
     assert!(
-        collapsed.contains("◆ bash sleep 8")
-            && !collapsed.contains("bash bash:")
+        collapsed.contains("◆ Run command sleep 8")
+            && !collapsed.contains("bash")
             && !collapsed.contains("repeated result")
             && !collapsed.contains("report.md")
     );
@@ -348,7 +354,7 @@ fn v017_tool_notes_cancel_clock_compaction_and_resume_work() {
     // 2. Tool-class cancel messages, two-stage Esc cancel, and elapsed clock (>= 5s).
     let run = |name: &str| cancel_message(&Some(Activity::ToolExecuting(name.into())));
     assert_eq!(run("bash"), "cancelling the running command...");
-    assert!(run("read_file").contains("read_file is still running"));
+    assert!(run("read_file").contains("Read is still running"));
     assert!(run("band_math").contains("next check"));
     assert_eq!(cancel_message(&Some(Activity::Thinking)), "cancelling...");
     assert!(cancel_message(&None).contains("next step"));
@@ -437,4 +443,156 @@ fn v017_tool_notes_cancel_clock_compaction_and_resume_work() {
     assert!(!key(&mut app, &mut child, K::Char('r'), Mod::CONTROL));
     assert_eq!(recv(), json!({"type": "resume"}));
     assert_eq!(app.status, Status::Waiting);
+}
+
+#[test]
+fn tool_labels_hide_raw_snake_case_names_everywhere() {
+    use crate::app::tool_display_name;
+
+    assert_eq!(
+        tool_display_name("get_satellite_data"),
+        "Fetch satellite data"
+    );
+    assert_eq!(tool_display_name("prepare_stack"), "Prepare stack");
+    assert_eq!(tool_display_name("sar_flood"), "SAR flood");
+    assert_eq!(
+        tool_display_name("custom_future_tool"),
+        "Custom future tool"
+    );
+
+    let mut app = test_app();
+    feed(
+        &mut app,
+        r#"{"type":"ready","session_id":"s1","model":"m","workspace":"/tmp","tools":["get_satellite_data","prepare_stack"],"key_set":true,"status":{"model":"m"}}"#,
+    );
+    let help = help_lines(&app).join("\n");
+    assert!(help.contains("Fetch satellite data") && !help.contains("get_satellite_data"));
+
+    app.status = Status::Waiting;
+    feed(
+        &mut app,
+        r#"{"type":"phase","phase":"tool_executing","detail":"get_satellite_data"}"#,
+    );
+    let active = text_of(&render(&mut app, 90, 20).0);
+    assert!(active.contains("Fetch satellite data") && !active.contains("get_satellite_data"));
+
+    feed(
+        &mut app,
+        r#"{"type":"step","call_id":"s1","name":"bash","summary":"run in background: python app.py","ok":true,"duration_ms":5,"text":"started"}"#,
+    );
+    feed(
+        &mut app,
+        r#"{"type":"step","call_id":"s2","name":"get_satellite_data","summary":"get_satellite_data sentinel2","ok":true,"duration_ms":420,"text":"ok"}"#,
+    );
+    let screen = text_of(&render(&mut app, 100, 24).0);
+    assert!(
+        screen.contains("◆ Run in background python app.py")
+            && screen.contains("◆ Fetch satellite data sentinel2 (420ms)")
+            && !screen.contains("get_satellite_data")
+            && !screen.contains("run in background:")
+    );
+}
+
+#[test]
+fn thinking_and_running_tool_never_render_duplicate_spinners() {
+    let mut app = test_app();
+    app.status = Status::Waiting;
+    app.transcript.push(TranscriptEntry::User("analyze".into()));
+
+    // Before first thought delta: only the activity bar shows "thinking…".
+    feed(&mut app, r#"{"type":"phase","phase":"thinking"}"#);
+    let before = text_of(&render(&mut app, 90, 20).0);
+    assert_eq!(before.matches("thinking…").count(), 1);
+
+    // Once thought deltas stream: transcript shows "thinking…" and activity bar hides.
+    feed(&mut app, r#"{"type":"thought_delta","text":"planning"}"#);
+    app.activity_since = Instant::now().checked_sub(Duration::from_secs(9));
+    let during = text_of(&render(&mut app, 90, 20).0);
+    assert_eq!(during.matches("thinking…").count(), 1);
+    assert!(during.contains("thinking… 9s"));
+
+    // Once content streams: thought finalizes, activity switches to "responding…".
+    feed(
+        &mut app,
+        r#"{"type":"content_delta","text":"Here is the answer."}"#,
+    );
+    let answering = text_of(&render(&mut app, 90, 20).0);
+    assert_eq!(answering.matches("thinking…").count(), 0);
+    assert!(answering.contains("responding…") && answering.contains("Here is the answer."));
+
+    // Running tool: only the live transcript row renders the spinner + elapsed clock.
+    feed(
+        &mut app,
+        r#"{"type":"phase","phase":"tool_executing","detail":"prepare_stack"}"#,
+    );
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"t1","name":"prepare_stack","summary":"fire"}"#,
+    );
+    app.activity_since = Instant::now().checked_sub(Duration::from_secs(14));
+    let running = text_of(&render(&mut app, 90, 20).0);
+    assert_eq!(running.matches("Prepare stack").count(), 1);
+    assert!(running.contains("Prepare stack fire… 14s"));
+}
+
+#[test]
+fn tps_updates_live_stays_sticky_during_tools_and_fits_narrow_status() {
+    let mut app = test_app();
+    let theme = Theme::truecolor();
+    feed(
+        &mut app,
+        r#"{"type":"ready","session_id":"s1","model":"deepseek/deepseek-v4.1-flash","workspace":"/tmp/atlas-ws","tools":[],"key_set":true,"status":{"model":"deepseek/deepseek-v4.1-flash","context_used":50000,"context_limit":200000,"branch":"main"}}"#,
+    );
+    app.status = Status::Waiting;
+    feed(&mut app, r#"{"type":"phase","phase":"thinking"}"#);
+
+    // Simulate real-time streamed tokens over 1.0s (400 chars ~= 100 tok/s).
+    let start = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    app.throughput.started = Some(start);
+    feed(
+        &mut app,
+        &format!(r#"{{"type":"thought_delta","text":"{}"}}"#, "a".repeat(200)),
+    );
+    feed(
+        &mut app,
+        &format!(r#"{{"type":"content_delta","text":"{}"}}"#, "b".repeat(200)),
+    );
+    let (tps, is_live) = app.displayed_tps();
+    assert!(is_live, "TPS should be marked live while streaming");
+    assert!(tps.is_some_and(|v| (60.0..=140.0).contains(&v)));
+    assert!(dashboard_text(&app, &theme).contains("tok/s"));
+
+    // Authoritative status from provider updates exact throughput, then tool executes.
+    feed(
+        &mut app,
+        r#"{"type":"status","status":{"model":"deepseek/deepseek-v4.1-flash","context_used":50000,"context_limit":200000,"tokens_per_second":92.4}}"#,
+    );
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"t1","name":"get_satellite_data","summary":"sentinel2"}"#,
+    );
+    // Even if a subsequent status arrives without tokens_per_second, keep latest throughput.
+    feed(
+        &mut app,
+        r#"{"type":"status","status":{"model":"deepseek/deepseek-v4.1-flash","context_used":50000,"context_limit":200000}}"#,
+    );
+    let (held, is_live_during_tool) = app.displayed_tps();
+    assert!(!is_live_during_tool);
+    assert_eq!(held, Some(92.4));
+    assert!(dashboard_text(&app, &theme).contains("92 tok/s"));
+
+    // Narrow status bar drops provider/ prefix so tok/s stays visible.
+    let compact = dashboard_text_width(&app, &theme, 82);
+    assert!(
+        compact.contains("deepseek-v4.1-flash")
+            && !compact.contains("deepseek/deepseek-v4.1-flash")
+            && compact.contains("92 tok/s")
+    );
+
+    // Switching to another model clears old model's throughput.
+    feed(
+        &mut app,
+        r#"{"type":"model_selected","model":"openai/gpt-5","status":{"model":"openai/gpt-5"}}"#,
+    );
+    assert_eq!(app.displayed_tps().0, None);
 }

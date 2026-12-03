@@ -5,6 +5,7 @@ use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Status};
 use crate::protocol::format_tokens;
@@ -22,7 +23,7 @@ pub fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect, theme: &Theme
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let line1 = build_dashboard_line(app, theme);
+    let line1 = build_dashboard_line(app, theme, usize::from(area.width));
     if area.height == 1 {
         frame.render_widget(Paragraph::new(line1).style(theme.base()), area);
         return;
@@ -40,14 +41,31 @@ pub fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect, theme: &Theme
 
 #[cfg(test)]
 pub fn dashboard_text(app: &App, theme: &Theme) -> String {
-    build_dashboard_line(app, theme)
+    dashboard_text_width(app, theme, usize::MAX)
+}
+
+#[cfg(test)]
+pub fn dashboard_text_width(app: &App, theme: &Theme, max_width: usize) -> String {
+    build_dashboard_line(app, theme, max_width)
         .spans
         .into_iter()
         .map(|s| s.content.into_owned())
         .collect()
 }
 
-fn build_dashboard_line(app: &App, theme: &Theme) -> Line<'static> {
+fn line_width(line: &Line<'_>) -> usize {
+    line.spans.iter().map(|s| s.content.width()).sum()
+}
+
+fn build_dashboard_line(app: &App, theme: &Theme, max_width: usize) -> Line<'static> {
+    let full = assemble_dashboard(app, theme, false);
+    if line_width(&full) <= max_width {
+        return full;
+    }
+    assemble_dashboard(app, theme, true)
+}
+
+fn assemble_dashboard(app: &App, theme: &Theme, compact: bool) -> Line<'static> {
     let snap = &app.status_snapshot;
     let ws = app
         .workspace
@@ -80,17 +98,28 @@ fn build_dashboard_line(app: &App, theme: &Theme) -> Line<'static> {
     }
     let model = if snap.model.is_empty() {
         "model unset"
+    } else if compact {
+        snap.model
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(snap.model.as_str())
     } else {
         snap.model.as_str()
     };
     add(model.into(), theme.fg(theme.fg_secondary));
     let (ctx, ccolor) = context_meter(snap.context_used, snap.context_limit, theme);
     add(ctx, theme.fg(ccolor));
+    if let (Some(tps), is_live) = app.displayed_tps() {
+        let color = if is_live {
+            theme.accent
+        } else {
+            theme.muted_bright
+        };
+        add(format!("{tps:.0} tok/s"), theme.fg(color));
+    }
     if let Some(spend) = snap.spend.filter(|s| s.is_finite() && *s > 0.0) {
         add(format!("${spend:.3}"), theme.fg(theme.muted_bright));
-    }
-    if let Some(tps) = snap.tokens_per_second.filter(|t| t.is_finite() && *t > 0.0) {
-        add(format!("{tps:.0} tok/s"), theme.fg(theme.muted_bright));
     }
     if let Some(goal) = snap.goal.as_deref().filter(|g| !g.is_empty()) {
         let short: String = goal.chars().take(24).collect();
