@@ -61,6 +61,14 @@ kept. Backend (out of scope here): poll the cancel flag between download chunks.
 
 ### 3. Ctrl+R "resume" is a silent no-op after a user cancel (high, 3/3)
 
+**Status: fixed (top-5 fix 2).** `App::resumable` is set when a turn ends
+cancelled and cleared by the next done, error or new conversation;
+`App::can_resume` (limit stop or cancel) gates Ctrl+R in `input.rs` and the
+`Ctrl+R resume` footer hint in `render/status.rs`. Ctrl+R with nothing to resume
+pushes a "nothing to resume" notice. Test:
+`ctrl_r_resumes_after_cancel_and_explains_when_idle`. Captures:
+`local/pr-evidence/tui-ux/fix2-before.txt`, `fix2-after.txt`.
+
 The help overlay advertises Ctrl+R for an interrupted turn, but
 `tui/src/input.rs` (~L260) only fires when `status == Status::Stopped`, and a
 user cancel ends in `Status::Ready`. No message, no hint in the footer.

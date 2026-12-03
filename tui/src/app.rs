@@ -414,6 +414,8 @@ pub struct App {
     pub mode: Mode,
     pub status: Status,
     pub waiting_from_stopped: bool,
+    /// True after a user cancel: the conversation is intact and Ctrl+R continues it.
+    pub resumable: bool,
     pub session_open: bool,
     pub last_stderr: Option<String>,
     pub activity: Option<Activity>,
@@ -676,6 +678,7 @@ impl App {
         self.transcript.clear();
         self.throughput.reset();
         (self.status, self.waiting_from_stopped, self.cancel_stage) = (Status::Ready, false, 0);
+        self.resumable = false;
         self.set_activity(None);
         (self.pending_permission, self.selected) = (None, None);
         (self.reveal_selected, self.scroll, self.scroll_max) = (false, 0, 0);
@@ -719,6 +722,11 @@ impl App {
                 _ => None,
             })
         })?
+    }
+
+    /// True when Ctrl+R has something to continue (limit stop or user cancel).
+    pub fn can_resume(&self) -> bool {
+        self.status == Status::Stopped || (self.resumable && self.status == Status::Ready)
     }
 
     fn adopt_status(&mut self, mut status: StatusSnapshot, streaming_model: bool) {
@@ -1143,6 +1151,7 @@ impl App {
             self.cancel_stage,
         ) = (None, None, 0);
         self.waiting_from_stopped = false;
+        self.resumable = d.cancelled;
         self.adopt_status(d.status, false);
         let has_thought = self
             .transcript
@@ -1236,6 +1245,7 @@ impl App {
         if matches!(self.mode, Mode::ModelPicker(ref s) if s.loading) {
             self.mode = Mode::Compose;
         }
+        self.resumable = false;
         self.finalize_streams();
         if let Some(s) = e.status {
             self.adopt_status(s, false);

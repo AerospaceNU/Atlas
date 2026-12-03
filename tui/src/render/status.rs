@@ -169,7 +169,7 @@ pub fn status_hint(app: &App) -> String {
     if !app.session_open {
         return "Ctrl+C quit".into();
     }
-    let mut base = if app.status == Status::Stopped {
+    let mut base = if app.can_resume() {
         "Ctrl+R resume · Enter send · PgUp/PgDn scroll · / commands".to_string()
     } else if app.in_flight() {
         "Esc cancel turn · Draft kept · PgUp/PgDn scroll · /help".to_string()

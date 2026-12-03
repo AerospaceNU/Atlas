@@ -625,3 +625,29 @@ fn cancelled_and_failed_tool_rows_say_why_and_cancel_notices_collapse() {
     assert_eq!(text.matches("turn cancelled").count(), 1, "{text}");
     assert!(!text.contains("Still stopping") && !text.contains("cancel requested"));
 }
+
+#[test]
+fn ctrl_r_resumes_after_cancel_and_explains_when_idle() {
+    let (mut child, rx) = pipe_child();
+    let mut app = test_app();
+    app.session_open = true;
+    key(&mut app, &mut child, K::Char('r'), Mod::CONTROL);
+    let text = text_of(&render(&mut app, 120, 24).0);
+    assert!(text.contains("nothing to resume"), "{text}");
+    assert!(!text.contains("Ctrl+R resume"), "{text}");
+
+    app.status = Status::Waiting;
+    feed(
+        &mut app,
+        r#"{"type":"done","response":"","cancelled":true,"status":{}}"#,
+    );
+    assert!(text_of(&render(&mut app, 120, 24).0).contains("Ctrl+R resume"));
+    key(&mut app, &mut child, K::Char('r'), Mod::CONTROL);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+        json!({"type":"resume"})
+    );
+    assert_eq!(app.status, Status::Waiting);
+    feed(&mut app, r#"{"type":"done","response":"ok","status":{}}"#);
+    assert!(!text_of(&render(&mut app, 120, 24).0).contains("Ctrl+R resume"));
+}
