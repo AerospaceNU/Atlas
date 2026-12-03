@@ -898,6 +898,7 @@ def test_empty_fldas_window_drops_the_previous_csv(
         "failed",
         "windows",
         "previews",
+        "masks",
     }
     assert not table.exists()
     assert (

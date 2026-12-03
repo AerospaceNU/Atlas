@@ -62,22 +62,32 @@ def index_pull(
     report: DownloadReport,
     clients: Mapping[str, DataPullClient],
 ) -> PullIndexSummary | None:
-    """Add a pull's scenes, and the layers it saved, to ``<out>/index.sqlite``.
+    """Add a pull's scenes, the layers it saved, and QA-mask clear fractions to ``<out>/index.sqlite``.
 
     Scenes from failed searches and FLDAS tables are left out. Returns None when
     there was nothing to record. An index failure is returned, never raised: the
     pull's own record is the manifest, so indexing must not fail a pull.
     """
     saved: dict[tuple[str, str], list[SavedLayer]] = defaultdict(list)
+    fractions: dict[tuple[str, str], list[float]] = defaultdict(list)
+    unmasked: set[tuple[str, str]] = set()
     for item in report.outcomes:
         if item.status in {"saved", "skipped"} and item.path is not None and item.asset_key:
             layer = SavedLayer(item.asset_key, item.path, read_aoi(item.path))
             saved[(item.source, item.scene_id)].append(layer)
+        if item.clear_fraction is not None:
+            fractions[(item.source, item.scene_id)].append(item.clear_fraction)
+        elif item.status == "saved" and item.windowed and item.mask is None:
+            # Saving a chip without --mask removes its old mask.
+            unmasked.add((item.source, item.scene_id))
     entries = [
         IndexEntry(
             scene=with_source_defaults(scene, src),
             satellite=_satellite(clients.get(src.source)),
             saved=tuple(saved.get((src.source, scene.id), ())),
+            # Several masked chips of one scene: the least clear one speaks for it.
+            clear_fraction=min(fractions[(src.source, scene.id)], default=None),
+            mask_dropped=(src.source, scene.id) in unmasked,
         )
         for src in catalog.sources
         if src.error is None and not isinstance(clients.get(src.source), FldasClient)

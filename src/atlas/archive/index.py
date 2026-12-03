@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from atlas.archive.card import SceneCard
+from atlas.archive.card import SceneCard, make_index_id
 from atlas.archive.store import CardStore
 
 if TYPE_CHECKING:
@@ -84,3 +84,17 @@ def record_catalog(store: CardStore, catalog: SceneCatalog) -> CardBatch:
     batch = cards_from_catalog(catalog)
     store.put_many(batch.cards)
     return batch
+
+
+def record_clear_fraction(store: CardStore, scene: Scene, fraction: float) -> bool:
+    """Set ``clear_fraction`` on the stored card for ``scene``.
+
+    Returns:
+        False when the store holds no live card for the scene, for example when
+        the search that built it ran without a store or the card expired.
+    """
+    found = store.lookup(make_index_id(scene.source, scene.collection, scene.id)).card
+    if found is None:
+        return False
+    store.put(found.model_copy(update={"clear_fraction": fraction}))
+    return True

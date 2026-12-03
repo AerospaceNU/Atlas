@@ -243,6 +243,35 @@ def test_rebuild_keeps_index_ids_and_local_layers(tmp_path: Path) -> None:
     assert chip.layers["visual"].window == CHIP
 
 
+def _fraction(index: SceneIndex, scene: Scene) -> float | None:
+    card = index.lookup(make_index_id(scene.source, scene.collection, scene.id)).card
+    assert card is not None
+    return card.clear_fraction
+
+
+def test_clear_fraction_survives_refresh_and_rebuild(tmp_path: Path) -> None:
+    scene = _scene()
+    with _index(tmp_path) as index:
+        index.upsert([IndexEntry(scene, clear_fraction=0.25)])
+        assert _fraction(index, scene) == 0.25
+        # A later pull with no mask result, such as a search-only one, keeps it.
+        index.upsert([IndexEntry(scene)])
+        assert _fraction(index, scene) == 0.25
+        assert index.rebuild() == 1
+        assert _fraction(index, scene) == 0.25
+        # A new mask result replaces it.
+        index.upsert([IndexEntry(scene, clear_fraction=0.75)])
+        assert _fraction(index, scene) == 0.75
+
+
+def test_a_chip_saved_without_its_mask_drops_the_clear_fraction(tmp_path: Path) -> None:
+    scene = _scene()
+    with _index(tmp_path) as index:
+        index.upsert([IndexEntry(scene, clear_fraction=0.5)])
+        index.upsert([IndexEntry(scene, mask_dropped=True)])
+        assert _fraction(index, scene) is None
+
+
 def test_older_card_version_rebuilds_on_open(tmp_path: Path) -> None:
     saved = _file(tmp_path)
     with _index(tmp_path) as index:

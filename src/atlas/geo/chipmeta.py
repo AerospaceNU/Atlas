@@ -195,6 +195,10 @@ QA_PRESETS: dict[str, dict[str, QaRule]] = {
         "snow": {"kind": "bits", "values": (5,)},
         "water": {"kind": "bits", "values": (7,)},
     },
+    # Bits 0-10 flag a saturated band; bit 11 is terrain occlusion.
+    "landsat-qa-radsat": {
+        "saturated": {"kind": "bits", "values": tuple(range(11))},
+    },
     "hls-fmask": {
         "nodata": {"kind": "codes", "values": (255,)},
         "cirrus": {"kind": "bits", "values": (0,)},
