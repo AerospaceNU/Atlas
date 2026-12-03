@@ -34,7 +34,7 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   data. Layers are lowercase common names; several dates use `red@YYYYMMDD`.
   Each layer's `unit` is the contract (canonical spellings in `atlas.geo.units`:
   `K`, `degC`, `mol/m2`, `m3/m3`, `MW`, `dB`, `count`). Optional per-layer
-  fields `quantity`, `valid_range` (plausibility only, never clipped) and
+  fields `quantity`, `valid_range` (recorded plausibility span; not enforced, never clipped) and
   `display.colormap` are added for known units; a stack without them means
   reflectance/dB exactly as before and still opens (schema stays
   `atlas.stack/1`). `band_math` carries the unit only for a bare layer name; an
@@ -59,8 +59,8 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   `Product` asset: a 100-650 MB NetCDF4 whose `PRODUCT` group holds the variable,
   `latitude`, `longitude` and `qa_value`. The download is whole and its sidecar records
   all four variable paths. The swath reader is the one above; geolocation is read from
-  the data file itself. `qa_value` (0-100) becomes the `cloud` QA plane for values at or
-  below 75 (the product's own "discard" advice), never burned into the data. The
+  the data file itself. `qa_value` (0-100) becomes the `lowqual` QA plane for values at or
+  below 75 (NO2's own advice; for CH4 and CO a harness cutoff, not a per-product recommendation), never burned into the data. The
   catalog has no cloud filter and the offline archive lags weeks behind real time. The
   `tropomi` guide topic holds the call sequence.
 - **SMAP L3 passive soil moisture (HDF5, one file per day).** `smap_l3`
@@ -69,7 +69,7 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   skipped); the profile finds it by glob and the alias is `soil_moisture` (`sm`). The AM
   group (06:00 descending) supplies `soil_moisture` (`m3/m3`, quantity
   `volumetric_fraction`), the 2D `latitude`/`longitude`, and `retrieval_qual_flag`, whose
-  bit 0 (retrieval not recommended) becomes the `cloud` QA plane, never burned into the
+  bit 0 (retrieval not recommended) becomes the `lowqual` QA plane, never burned into the
   data. Needs `EARTHDATA_TOKEN`. The `smap` guide topic holds the call sequence.
 - **FIRMS detections (points).** FIRMS stays search-only for `get_satellite_data`.
   `rasterize_detections(stack=ID, source="firms_viirs", value="count"|"frp")` runs the area
@@ -79,7 +79,7 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   points outside the grid are dropped and reported. `area_table` (`stat=sum`) and `render_map`
   take the result unchanged. The `fire` guide topic holds the call sequence.
 - **Valid pixels.** `valid("clear")` is finite in the used layers and none of
-  nodata, saturated, cloud, cloud_shadow, cirrus, outside_aoi in this stack's
+  nodata, saturated, cloud, cloud_shadow, cirrus, lowqual, outside_aoi in this stack's
   planes or in `mask_with` stacks. Snow, water and adjacent stay valid.
 - **QA presets** by name: `s2-scl`, `landsat-qa-pixel`, `hls-fmask`.
   `dilate_px` grows cloud, shadow and cirrus. Planes are never burned into data.

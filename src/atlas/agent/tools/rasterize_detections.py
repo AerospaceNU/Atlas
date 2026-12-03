@@ -181,6 +181,10 @@ def _rasterize(
         notes.append(f"{binned.outside} detection(s) fell outside the grid")
     if binned.no_frp:
         notes.append(f"{binned.no_frp} detection(s) without FRP skipped")
+    if len(scenes) >= _SEARCH_CAP:
+        notes.append(
+            f"search capped at {_SEARCH_CAP} detections; counts and FRP are truncated, narrow the dates"
+        )
     if not scenes:
         notes.append(
             "no detections in the window; the layer is all zeros. FIRMS here is near-real-time "

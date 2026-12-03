@@ -160,7 +160,6 @@ def test_profile_picks_https_asset_by_glob() -> None:
         assert key.startswith("gov/") and not key.startswith("s3_")
     rule = calibration_for(scene, resolve_asset(scene, "sm").key)
     assert rule is not None and rule.unit == "m3/m3"
-    assert profile_for(_scene().model_copy(update={"collection": "SPL3SMP_009"})) is not None
 
 
 @pytest.mark.parametrize("layout", ["flat", "hdf5"])
@@ -175,7 +174,7 @@ def test_stack_units_and_qa(tmp_path: Path, layout: str) -> None:
     finite = data[np.isfinite(data)]
     assert finite.size > 0.3 * data.size
     assert finite.min() >= LEVEL - 0.01 and finite.max() <= LEVEL + 0.03
-    flagged = stack.plane("cloud")  # retrieval_qual_flag bit 0, never burned into the data
+    flagged = stack.plane("lowqual")  # retrieval_qual_flag bit 0, never burned into the data
     assert 0 < flagged.sum() < flagged.size // 4
     assert np.isfinite(data[flagged]).any()
 
@@ -203,3 +202,19 @@ def test_band_math_and_time_series_carry_units(tmp_path: Path) -> None:
     assert "m3/m3" in bare.text, bare.text
     ts: Any = TimeSeriesTool().run({"stack": "sm_fix", "layer": "soil_moisture"}, store)
     assert "m3/m3" in ts.text, ts.text
+
+
+def test_bare_layer_with_conflicting_unit_warns(tmp_path: Path) -> None:
+    store = LocalArtifactStore(tmp_path / "ws")
+    scenes = _pull(store, tmp_path, "flat", days=2)
+    _prepare(store, scenes, "sm_fix")
+    result = BandMathTool().run(
+        {
+            "stack": "sm_fix",
+            "expression": "soil_moisture@20240601",
+            "name": "sm_relabel",
+            "unit": "percent",
+        },
+        store,
+    )
+    assert "without converting" in result.text, result.text

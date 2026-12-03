@@ -181,11 +181,13 @@ class QaRule(TypedDict):
 
 
 QA_PRESETS: dict[str, dict[str, QaRule]] = {
-    # TROPOMI qa_value as percent words 0-100: the product's own advice is to keep > 75.
-    "s5p-qa-value": {"cloud": {"kind": "codes", "values": tuple(range(0, 76))}},
+    # TROPOMI qa_value as percent words 0-100. A harness cutoff shared by NO2, CH4 and CO
+    # (keep > 75; NO2's own advice): low quality is its own semantic, not cloud.
+    "s5p-qa-value": {"lowqual": {"kind": "codes", "values": tuple(range(0, 76))}},
     # SMAP retrieval_qual_flag: bit 0 set means the retrieval is not recommended (RFI, frozen
-    # or dense vegetation, no retrieval); the 65535 fill sets it too.
-    "smap-retrieval-qual": {"cloud": {"kind": "bits", "values": (0,)}},
+    # or dense vegetation, no retrieval). Fill words are read raw as NaN in the QA plane, so
+    # no-data cells are left to the data NaN, not flagged.
+    "smap-retrieval-qual": {"lowqual": {"kind": "bits", "values": (0,)}},
     "s2-scl": {
         "nodata": {"kind": "codes", "values": (0,)},
         "saturated": {"kind": "codes", "values": (1,)},

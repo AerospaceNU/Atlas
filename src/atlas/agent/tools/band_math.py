@@ -151,6 +151,12 @@ def _plan_expression(
     return [item], []
 
 
+def _bare_unit(item: _Item) -> str:
+    """Unit of the source layer when the expression is one bare layer name, else ''."""
+    ref = item.refs.get(item.expression.strip())
+    return ref[0].layer(ref[1]).unit if ref is not None else ""
+
+
 def _carried_fields(item: _Item, request: BandMathInput) -> dict[str, Any]:
     """Unit fields of the source layer when the expression is one bare layer name.
 
@@ -317,6 +323,18 @@ def _band_math(request: BandMathInput, store: LocalArtifactStore) -> ToolResult:
                 or (spec["unit"] if spec else "")
                 or carried.get("unit", "")
             )
+            src_unit = _bare_unit(item)
+            if (
+                request.unit
+                and not is_bool
+                and src_unit
+                and unit
+                and units.normalize(src_unit) != unit
+            ):
+                warnings.append(
+                    f"{item.layer}: unit= relabels {src_unit} as {unit} without converting; "
+                    "use an expression (lst - 273.15) to convert"
+                )
             physical = sorted(
                 {m.unit for st, n in item.refs.values() if (m := st.layer(n)).unit}
                 - {"reflectance", "dB", "1"}

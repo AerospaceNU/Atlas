@@ -74,9 +74,12 @@ SEMANTICS = (
     "snow",
     "adjacent",
     "outside_aoi",
+    "lowqual",
 )
 _AOI_EXCLUDE = frozenset({"outside_aoi"})
-CLEAR_EXCLUDE = frozenset({"nodata", "saturated", "cloud", "cloud_shadow", "cirrus", "outside_aoi"})
+CLEAR_EXCLUDE = frozenset(
+    {"nodata", "saturated", "cloud", "cloud_shadow", "cirrus", "lowqual", "outside_aoi"}
+)
 LAYER_KINDS = (
     "reflectance",
     "backscatter",

@@ -159,7 +159,7 @@ def test_stack_units_and_qa(tmp_path: Path, collection: str) -> None:
     assert finite.size > 0.5 * data.size
     assert finite.min() >= level * 0.99 and finite.max() <= level * 1.4
     # qa_value <= 0.75 is a QA plane; the data underneath is still there
-    cloud = stack.plane("cloud")
+    cloud = stack.plane("lowqual")
     assert 0 < cloud.sum() < cloud.size // 4
     assert np.isfinite(data[cloud]).any()
 

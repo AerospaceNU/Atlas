@@ -19,7 +19,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from atlas.geo._lazy import require_rasterio
-from atlas.geo.errors import GeoError, fix
+from atlas.geo.errors import GeoError, NoOverlapError, fix
 from atlas.geo.grid import Grid, lonlat_bounds_of, lonlat_to_crs
 
 __all__ = [
@@ -49,6 +49,7 @@ class Variable:
     fill: float | None
     dtype: str
     tags: dict[str, str]
+    driver: str = ""
 
 
 def _candidates(var: str) -> list[str]:
@@ -57,19 +58,21 @@ def _candidates(var: str) -> list[str]:
     return [var] if leaf == var else [var, leaf]
 
 
-def _open_strings(path: Path, var: str) -> list[str]:
+def _open_strings(path: Path, var: str) -> list[tuple[str, str]]:
     """GDAL dataset names to try: NetCDF driver by name and leaf, then the HDF5 driver.
 
     SMAP files are plain HDF5, not always netCDF-conformant, so the HDF5 driver (which wants
     ``//group/name``) is the fallback when the NetCDF driver refuses a variable.
     """
-    names = [f'NETCDF:"{path}":{name}' for name in _candidates(var)]
+    names = [("netcdf", f'NETCDF:"{path}":{name}') for name in _candidates(var)]
     if "/" in var:
-        names.append(f'HDF5:"{path}":/{var if var.startswith("/") else "/" + var}')
+        names.append(("hdf5", f'HDF5:"{path}":/{var if var.startswith("/") else "/" + var}'))
     return names
 
 
-def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
+def read_variable(
+    path: Path, var: str, *, decode: bool = True, driver: str | None = None
+) -> Variable:
     """Read one variable of a NetCDF file.
 
     Args:
@@ -77,6 +80,9 @@ def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
         var: Variable name inside the file.
         decode: Apply ``scale_factor``, ``add_offset`` and turn ``_FillValue`` into NaN.
             False returns the raw words (flag variables), with fill left in place.
+        driver: ``"netcdf"`` or ``"hdf5"`` to open only through that GDAL driver. Variables of
+            one file must share a driver (row order can differ), so callers pass the
+            ``Variable.driver`` of the data variable when reading its geolocation.
 
     Returns:
         The variable as float64 with its decoding parameters.
@@ -89,7 +95,9 @@ def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # NetCDF swaths carry no geotransform by design
         error: Exception | None = None
-        for name in _open_strings(path, var):
+        for label, name in _open_strings(path, var):
+            if driver is not None and label != driver:
+                continue
             try:
                 with rio.open(name) as ds:
                     raw = ds.read(1)
@@ -115,26 +123,30 @@ def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
         if fill is not None:
             data[raw == raw.dtype.type(fill)] = np.nan
         data = data * scale + offset
-    return Variable(data, scale, offset, fill, dtype, tags)
+    return Variable(data, scale, offset, fill, dtype, tags, label)
 
 
 @lru_cache(maxsize=2)
 def _geoloc(
-    path: str, lat_var: str, lon_var: str, mtime: float
+    path: str, lat_var: str, lon_var: str, mtime: float, driver: str | None
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     del mtime  # cache key only: a re-pulled file must not serve stale coordinates
-    lat = read_variable(Path(path), lat_var).data
-    lon = read_variable(Path(path), lon_var).data
+    lat = read_variable(Path(path), lat_var, driver=driver).data
+    lon = read_variable(Path(path), lon_var, driver=driver).data
     if lat.shape != lon.shape:
         raise GeoError(fix(f"{lat_var} and {lon_var} differ in shape.", "re-pull the file"))
     return lat, lon
 
 
 def read_geolocation(
-    path: Path, lat_var: str, lon_var: str
+    path: Path, lat_var: str, lon_var: str, *, driver: str | None = None
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Return ``(lat, lon)`` degrees arrays; fill pixels are NaN."""
-    return _geoloc(str(path), lat_var, lon_var, path.stat().st_mtime)
+    """Return ``(lat, lon)`` degrees arrays; fill pixels are NaN.
+
+    ``driver`` forces the GDAL driver (see ``read_variable``) so a file's geolocation is
+    read the way its data variable was.
+    """
+    return _geoloc(str(path), lat_var, lon_var, path.stat().st_mtime, driver)
 
 
 def nominal_grid(lat: NDArray[np.float64], lon: NDArray[np.float64], gsd_m: float) -> Grid:
@@ -280,6 +292,8 @@ def to_grid(
         )
     near = _in_target(lat, lon, grid)
     if not near.any():
-        raise GeoError(fix("the swath does not overlap the grid.", "bbox=[...] inside the swath"))
+        raise NoOverlapError(
+            fix("the swath does not overlap the grid.", "bbox=[...] inside the swath")
+        )
     x, y = lonlat_to_crs(grid.crs, lon[near], lat[near])
     return grid_points(x, y, values[near], grid, gsd_m=gsd_m, method=method)

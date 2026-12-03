@@ -24,7 +24,7 @@ Stacks, figures, tables, exports and pulls persist across sessions: a new sessio
 inspect_stack(stack="latest") opens the newest stack.
 
 ## topic: masks
-Clouds and bad pixels are QA planes in the stack, never burned into the data. Valid pixels for areas: finite in the used layers AND none of nodata, saturated, cloud, cloud_shadow, cirrus, outside_aoi. Snow, water and adjacent stay valid.
+Clouds and bad pixels are QA planes in the stack, never burned into the data. Valid pixels for areas: finite in the used layers AND none of nodata, saturated, cloud, cloud_shadow, cirrus, lowqual, outside_aoi. Snow, water and adjacent stay valid.
 mask="clear" (default) applies that rule. mask="none" ignores QA. A list of semantics picks exactly those.
 mask_with=[stack ids] adds the QA planes of other stacks on the same grid, e.g. the product of cloud_mask.
 prepare_stack: qa="auto" builds planes from SCL, QA_PIXEL or Fmask; dilate_px=2 grows cloud, shadow and cirrus on Sentinel-2.
@@ -97,7 +97,7 @@ SAR: urban and vegetated areas give double-bounce returns that fool fixed-thresh
 Landsat GeoTIFFs use PixelIsPoint; the reader shifts half a pixel.
 change_detect difference is post minus pre; the dnbr preset assumes pre minus post, so negate before classifying.
 Fixed thresholds (dNBR classes, water, flood) are fire-, scene- and sensor-specific, not calibrated. Say so.
-One UTM zone per AOI. FIRMS, GIBS and browse sources are search-only here; use atlas data for them.
+One UTM zone per AOI. GIBS and browse sources are search-only here; use atlas data for them. FIRMS is search-only too, except that rasterize_detections bins its detections onto a stack grid.
 Stacks and pulls persist across sessions under .atlas/analysis and .atlas/data. There is no download limit; the 36 MP window cap is a memory guard.
 
 ## topic: lst
@@ -110,13 +110,13 @@ Orphan pixels and the 500 m tx grid are not used. Each scene is a 3 minute swath
 ## topic: tropomi
 Sentinel-5P TROPOMI L2 offline products via CDSE: cdse_sentinel5p_no2 (tropospheric NO2 column, alias no2, mol/m2), cdse_sentinel5p_ch4 (alias ch4, bias-corrected mixing ratio, ppb) and cdse_sentinel5p_co (alias co, total column, mol/m2). Needs CDSE_USERNAME and CDSE_PASSWORD. The CDSE catalog has no cloud filter and one ~100-650 MB NetCDF per orbit (global bbox), so pass a date range and limit. The offline archive lags real time by weeks.
 get_satellite_data(data_type="atmosphere", sources=["cdse_sentinel5p_no2"], assets=["no2"], download=true) fetches the whole orbit file; prepare_stack(scenes="last_pull", bands=["no2"], bbox=[w,s,e,n]) grids its PRODUCT/latitude+longitude pixels (5.5 x 3.5 km for NO2, ~7 km for CH4 and CO) onto a UTM grid: nearest within one source pixel for fine cells, else the mean of the pixels in the cell. Use a resolution of about 5000-7000 m; finer grids only repeat pixels. One scene is one orbit: scenes on different dates become layers no2@YYYYMMDD; several orbits on one date need merge="mosaic".
-The layer unit is mol/m2 (ch4: ppb); typical tropospheric NO2 is 1e-5 to 2e-4 mol/m2, polluted cities above 1e-4. qa_value is read from the same file: values at or below 0.75 become the cloud QA plane (never burned into the data); the product advises discarding them, and default masks (mask="clear") do. Do not average over a month without masking.
+The layer unit is mol/m2 (ch4: ppb); typical tropospheric NO2 is 1e-5 to 2e-4 mol/m2, polluted cities above 1e-4. qa_value is read from the same file: values at or below 0.75 become the lowqual QA plane (low retrieval quality, not only cloud; never burned into the data) and default masks (mask="clear") exclude them. 0.75 is NO2's own advice; for CH4 and CO it is a harness cutoff, not a per-product recommendation, and it can drop many cells (a live CO run lost 56%). Use mask=none to see unfiltered values. Do not average over a month without masking.
 For umol/m2 use band_math(expression="no2@20240601 * 1e6", unit="umol/m2", name=...). A bare layer name keeps mol/m2. Differences between dates stay in mol/m2.
 
 ## topic: smap
 SMAP L3 passive soil moisture via NASA Earthdata (source smap_l3, SPL3SMP_E 9 km EASE-Grid 2.0, one HDF5 per day, morning AM pass). Needs EARTHDATA_TOKEN. Alias soil_moisture (sm); unit m3/m3, typically 0.02 (dry) to 0.5 (wet). Pixels are 9 km, so use resolution 9000 and an AOI of a few degrees.
 get_satellite_data(data_type="atmosphere", sources=["smap_l3"], assets=["soil_moisture"], download=true, start_date=..., end_date=...) fetches the whole daily file; prepare_stack(scenes="last_pull", bands=["soil_moisture"], bbox=[w,s,e,n], resolution=9000) grids its 2D latitude/longitude cells onto a UTM grid. Days become layers soil_moisture@YYYYMMDD; then time_series, band_math (differences stay m3/m3), render_map, export_geotiff.
-retrieval_qual_flag comes from the same file: cells whose bit 0 is set (retrieval not recommended: frozen ground, dense vegetation, RFI, no retrieval) become the cloud QA plane, never burned into the data; default masks (mask="clear") exclude them. Gaps between swath passes stay NaN.
+retrieval_qual_flag comes from the same file: cells whose bit 0 is set (retrieval not recommended: frozen ground, dense vegetation, RFI, no retrieval) become the lowqual QA plane (low retrieval quality, not cloud), never burned into the data; default masks (mask="clear") exclude them. Fill cells are NaN in the data instead. Gaps between swath passes stay NaN.
 
 ## topic: fire
 FIRMS hotspots (firms_viirs, firms_viirs_noaa20, firms_viirs_noaa21, firms_modis, firms_landsat) stay search-only for get_satellite_data (needs FIRMS_MAP_KEY). rasterize_detections(stack=ID, source="firms_viirs", value="count"|"frp") searches the stack's AOI and dates (override with start_date/end_date) and bins the points onto that stack's grid into a new stack: layer fire_count (unit count, detections per cell) or fire_frp (unit MW, summed FRP per cell). Cells with no detection are 0, not NaN; detections outside the grid are dropped and reported.

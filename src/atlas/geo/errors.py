@@ -9,6 +9,7 @@ __all__ = [
     "GridMismatch",
     "InputMismatch",
     "MissingExtraError",
+    "NoOverlapError",
     "StackError",
     "fix",
 ]
@@ -29,6 +30,10 @@ def fix(msg: str, cmd: str) -> str:
 
 class GeoError(ValueError):
     """Base class: message says what is wrong and ends with ``Fix: ...``."""
+
+
+class NoOverlapError(GeoError):
+    """The AOI or grid does not overlap a file, tile or swath."""
 
 
 class MissingExtraError(GeoError):

@@ -306,7 +306,6 @@ _SMAP_AM: Final = "/Soil_Moisture_Retrieval_Data_AM"
 _SMAP_COLLECTIONS: Final = (
     # collection, label, native pixel (m)
     ("SPL3SMP_E_006", "SMAP L3 passive soil moisture, enhanced 9 km (AM)", 9000.0),
-    ("SPL3SMP_009", "SMAP L3 passive soil moisture, 36 km (AM)", 36000.0),
 )
 
 

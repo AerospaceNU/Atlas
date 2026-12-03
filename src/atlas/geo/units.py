@@ -26,7 +26,8 @@ class UnitInfo:
     """What the harness knows about one canonical unit.
 
     ``colormap`` is a render default ("sequential" or "diverging"); ``valid_range`` is
-    the physically plausible span, used for warnings only, never to clip data.
+    the physically plausible span, recorded in stack metadata for readers; nothing
+    enforces it and data is never clipped.
     """
 
     unit: str
