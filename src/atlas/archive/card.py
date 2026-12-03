@@ -10,9 +10,10 @@ from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from atlas.archive.product import product_for
 from atlas.data.base import BBox, GeometryKind, Scene, SceneKind
 
-CARD_VERSION = 2
+CARD_VERSION = 3
 
 # STAC property names, in the order they are tried. A converter needs the
 # version: the Sentinel-2 offset depends on the processing baseline.
@@ -42,6 +43,7 @@ _CLOUD_NOT_APPLICABLE = frozenset(
 _INDEX_ID_PREFIX = "sc_"
 _INDEX_ID_HEX = 20
 _SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*$")
+_PRODUCT = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SEPARATOR = "\x1f"
 
 
@@ -112,7 +114,10 @@ class LayerRef(BaseModel):
             publishes none, or when the bands of a multi-band asset disagree.
         offset: Additive term, with the same rule as ``scale``.
         nodata: Stored value that means "no data", as the catalog published it.
-            NaN is a valid value, so mask with ``isnan``, not ``!=``.
+            NaN is a valid value, so mask with ``isnan``, not ``!=``. A card
+            holding it serializes to JSON with a bare ``NaN`` literal, which
+            Python reads back but strict JSON parsers reject. Encode it as a
+            string marker if a non-Python consumer ever reads stored cards.
         unit: What the values mean once ``scale`` and ``offset`` are applied.
         gsd_m: This layer's own resolution in metres. Bands of one scene can
             differ, so it is not the card's ``gsd_m``.
@@ -203,7 +208,11 @@ class SceneCard(BaseModel):
         satellite: Platform family, such as ``landsat8`` or ``sentinel3``.
         platform: Catalog platform string.
         instrument: Instrument, when the platform carries several.
-        collection: Catalog collection or product.
+        collection: Catalog collection or product, as the catalog names it.
+        product: Normalized product name (``l2a``, ``rtc``, ``c2-l2``). None
+            when the source is not mapped yet; the card is still valid, only
+            conversion has nothing to key on. Never meaningful alone: use
+            ``product_key``.
         provider_id: Raw provider scene id, kept so the card links to its source.
         kind: Sensing modality.
         datetime: Representative time, UTC.
@@ -228,6 +237,7 @@ class SceneCard(BaseModel):
     instrument: str | None = None
     collection: str = Field(min_length=1)
     provider_id: str = Field(min_length=1)
+    product: str | None = None
     kind: SceneKind
     datetime: DateTime
     start_datetime: DateTime | None = None
@@ -251,6 +261,13 @@ class SceneCard(BaseModel):
         if not family:
             raise ValueError("satellite must not be blank")
         return family
+
+    @field_validator("product")
+    @classmethod
+    def _product_is_lowercase_hyphenated(cls, value: str | None) -> str | None:
+        if value is not None and not _PRODUCT.fullmatch(value):
+            raise ValueError("product must be lowercase words joined by hyphens")
+        return value
 
     @field_validator("datetime", "start_datetime", "end_datetime")
     @classmethod
@@ -332,6 +349,7 @@ class SceneCard(BaseModel):
             instrument=scene.instrument,
             collection=scene.collection,
             provider_id=scene.id,
+            product=product_for(scene.source, scene.collection),
             kind=scene.kind,
             datetime=scene.datetime,
             start_datetime=scene.start_datetime,
@@ -345,6 +363,15 @@ class SceneCard(BaseModel):
             cloud_status=cloud_status,
             layers=layers,
         )
+
+    @property
+    def product_key(self) -> tuple[str, str] | None:
+        """``(satellite, product)``, the key defaults and converters share.
+
+        None when the product is unmapped. A product name alone is ambiguous:
+        GEDI and Sentinel-2 both have an ``l2a``.
+        """
+        return None if self.product is None else (self.satellite, self.product)
 
     @property
     def has_local_data(self) -> bool:
