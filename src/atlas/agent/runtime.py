@@ -62,6 +62,9 @@ CHARS_PER_TOKEN = 4
 MAX_CONTEXT_TOKENS = 1_000_000
 COMPACT_PREVIEW_CHARS = 500
 KEEP_RECENT_MESSAGES = 6
+# Compact to 55% (not 80%): fewer, larger compactions. Each one invalidates the provider prefix
+# cache once, and a lower floor leaves ~30 points of headroom before the next, at the price of
+# dropping more history per compaction (kept facts live in the rolling digest).
 _COMPACT_TARGET_FRACTION = 0.55
 _COMPACT_TRIGGER_FRACTION = 0.85
 
@@ -124,9 +127,20 @@ _DIGEST_CAPS = {
     "plan": 12,
 }
 # Scope arguments the model sets once and the work keeps relying on (area, period).
-_STATE_ARGUMENTS = frozenset({"bbox", "aoi", "start_date", "end_date", "date_range", "dates"})
-_STACK_ARGUMENTS = frozenset({"stack_id", "stack", "out", "source_stack"})
-_STACK_LINE_RE = re.compile(r"^stack: (\S+)", re.MULTILINE)
+_STATE_ARGUMENTS = frozenset(
+    {"bbox", "aoi", "polygon", "start_date", "end_date", "datetime", "date_range", "dates"}
+)
+_STATE_VALUE_CHARS = 200
+# Real satellite tool arguments that reference an existing stack id.
+_STACK_ARGUMENTS = frozenset({"stack", "compare"})
+_STACK_LIST_ARGUMENTS = frozenset({"mask_with"})
+_STACK_MAP_ARGUMENTS = frozenset({"inputs"})
+# Tools whose ``name`` argument is the id of the stack they write.
+_STACK_PRODUCERS = frozenset(
+    {"band_math", "classify", "change_detect", "composite", "prepare_stack"}
+)
+# Result headers: ``stack: <id>, N layer(s)`` (band_math) and ``stack <id>: ...`` (prepare_stack).
+_STACK_LINE_RE = re.compile(r"^stack:? '?([A-Za-z0-9_.\-]+)", re.MULTILINE)
 
 # Tool calls in one assistant turn are independent, so they run concurrently.
 # The cap keeps a model that emits twenty calls from opening twenty shells.
@@ -1739,7 +1753,7 @@ def _compact(
     system digest so later turns keep edited and read files, commands, errors,
     assistant notes, and the plan. Every user request that is not a tool
     observation is protected. ``limit`` is the token trigger; None reads the
-    module constant ``MAX_CONTEXT_TOKENS`` at call time. Work toward 80% of it.
+    module constant ``MAX_CONTEXT_TOKENS`` at call time. Work toward 55% of it.
     """
     if limit is None:
         limit = MAX_CONTEXT_TOKENS
@@ -1840,7 +1854,7 @@ def _collect_digest(
     for index in indexes:
         message = messages[index]
         for tool_call in message.tool_calls:
-            _add_state_arguments(tool_call.arguments, state, stacks)
+            _add_state_arguments(tool_call, state, stacks, failed=tool_call.id in failed_calls)
             if tool_call.name not in _DIGEST_EDIT_TOOLS:
                 _add_argument_paths(tool_call.arguments, read)
             elif tool_call.id not in failed_calls:
@@ -1874,7 +1888,8 @@ def _collect_digest(
     edited, read, commands, errors, notes = (
         [_one_line(value) for value in values] for values in (edited, read, commands, errors, notes)
     )
-    digest.state = _unique([_one_line(v) for v in state])[-_DIGEST_CAPS["state"] :]
+    latest = {line.split("=", 1)[0]: line for line in (_one_line(v) for v in state)}
+    digest.state = list(latest.values())[-_DIGEST_CAPS["state"] :]
     digest.stacks = _unique(stacks)[-_DIGEST_CAPS["stacks"] :]
     digest.edited = _unique(edited)[-_DIGEST_CAPS["edited"] :]
     digest.read = [path for path in _unique(read) if path not in digest.edited]
@@ -1885,13 +1900,32 @@ def _collect_digest(
     return digest
 
 
-def _add_state_arguments(arguments: dict[str, Any], state: list[str], stacks: list[str]) -> None:
-    """Collect scope arguments (area, dates) and stack ids from one tool call."""
-    for key, value in arguments.items():
+def _add_state_arguments(
+    tool_call: ToolCall, state: list[str], stacks: list[str], *, failed: bool
+) -> None:
+    """Collect scope arguments (area, dates) and stack ids from one tool call.
+
+    Stack ids of a failed call are skipped: the stack may never have been written.
+    """
+    for key, value in tool_call.arguments.items():
         if key in _STATE_ARGUMENTS and value not in (None, "", []):
-            state.append(f"{key}={json.dumps(value, separators=(',', ':'))}")
-        elif key in _STACK_ARGUMENTS and isinstance(value, str) and value:
-            stacks.append(value)
+            text = f"{key}={json.dumps(value, separators=(',', ':'))}"
+            state.append(text[:_STATE_VALUE_CHARS])
+        if failed:
+            continue
+        if key in _STACK_ARGUMENTS or (key == "name" and tool_call.name in _STACK_PRODUCERS):
+            stacks.extend(_stack_ids(value))
+        elif key in _STACK_LIST_ARGUMENTS and isinstance(value, list):
+            stacks.extend(i for item in value for i in _stack_ids(item))
+        elif key in _STACK_MAP_ARGUMENTS and isinstance(value, dict):
+            stacks.extend(i for item in value.values() for i in _stack_ids(item))
+
+
+def _stack_ids(value: Any) -> list[str]:
+    """Return ``value`` as a stack id list when it is a usable string id."""
+    if isinstance(value, str) and value and value != "latest":
+        return [value]
+    return []
 
 
 def _saved_paths(text: str) -> list[str]:

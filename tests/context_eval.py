@@ -112,7 +112,7 @@ class _ScriptedTool(Tool):
         if outcome.error:
             self._state.last_error = outcome.error_code or ""
             raise ValueError(outcome.text)
-        for stack in re.findall(r"stack: (\S+)", outcome.text):
+        for stack in re.findall(r"^stack:? '?([A-Za-z0-9_.\-]+)", outcome.text, re.MULTILINE):
             if stack not in self._state.stacks:
                 self._state.stacks.append(stack)
         return ToolResult(text=outcome.text)
@@ -194,8 +194,8 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
         out.append(
             Outcome(
                 "prepare_stack",
-                {"stack_id": stack, "source": f"houston_{stack.split('_')[-1]}"},
-                f"stack: {stack}\nlayers: 6 size: 2580x2210 crs: EPSG:32615\n"
+                {"name": stack, "source": f"houston_{stack.split('_')[-1]}"},
+                f"stack {stack}: 6x2580x2210, 10 m, EPSG:32615, 2 scenes\n"
                 f"stored .atlas/analysis/stacks/{stack}/\nrun: {rid}",
                 run_id=rid,
             )
@@ -218,8 +218,13 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
             out.append(
                 Outcome(
                     "band_math",
-                    {"stack_id": BASE_STACKS[1], "expr": "(B03-B08)/(B03+B08)", "out": derived},
-                    f"stack: {derived}\nlayer ndwi min -0.61 max 0.74 mean 0.09\nrun: {rid}",
+                    {
+                        "stack": BASE_STACKS[1],
+                        "expression": "(B03-B08)/(B03+B08)",
+                        "name": derived,
+                    },
+                    f"stack: {derived}, 1 layer(s), unit none\nlayer ndwi min -0.61 max 0.74 "
+                    f"mean 0.09\nrun: {rid}",
                     run_id=rid,
                 )
             )
@@ -227,7 +232,7 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
             out.append(
                 Outcome(
                     "classify",
-                    {"stack_id": derived, "method": "otsu", "threshold": 0.12 + cycle / 1000},
+                    {"stack": derived, "method": "otsu", "threshold": 0.12 + cycle / 1000},
                     f"classified {derived}: water 18.{cycle % 10}% of valid pixels\nrun: {rid}",
                     run_id=rid,
                 )
@@ -236,7 +241,7 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
             out.append(
                 Outcome(
                     "area_table",
-                    {"stack_id": derived, "zones": "tracts"},
+                    {"stack": derived, "zones": "tracts"},
                     _table(120 + (cycle % 5) * 25, cycle, "area_table") + f"\nrun: {rid}",
                     run_id=rid,
                 )
@@ -259,7 +264,7 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
             out.append(
                 Outcome(
                     "change_detect",
-                    {"before": BASE_STACKS[0], "after": derived},
+                    {"stack": BASE_STACKS[0], "compare": derived},
                     f"{code}: stack '{derived}' grid does not match '{BASE_STACKS[0]}' "
                     f"(2580x2210 vs 2574x2208).\nFix: call prepare_stack with "
                     f"align_to='{BASE_STACKS[0]}' and retry.",
@@ -271,11 +276,10 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
             out.append(
                 Outcome(
                     "time_series",
-                    {"stack_id": BASE_STACKS[2], "reducer": "mean", "chunk": cycle},
+                    {"stack": BASE_STACKS[2], "reducer": "mean", "chunk": cycle},
                     f"time_series {BASE_STACKS[2]}: 14 dates\n"
                     + "\n".join(
-                        f"2024-08-{20 + i % 10:02d} vv_db {-14.5 + ((cycle + i) % 11) / 4:.2f}"
-                        for i in range(14)
+                        f"t{i:02d} vv_db {-14.5 + ((cycle + i) % 11) / 4:.2f}" for i in range(14)
                     )
                     + f"\nrun: {rid}",
                     run_id=rid,
@@ -285,7 +289,7 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
             out.append(
                 Outcome(
                     "render_map",
-                    {"stack_id": derived, "palette": "water"},
+                    {"stack": derived, "palette": "water"},
                     f"rendered .atlas/analysis/figures/{derived}.png 1280x1100\nrun: {rid}",
                     run_id=rid,
                 )
@@ -294,8 +298,10 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
             out.append(
                 Outcome(
                     "inspect_stack",
-                    {"stack_id": derived},
-                    f"stack: {derived}\n" + _table(60, cycle + 7, "layer_stats") + f"\nrun: {rid}",
+                    {"stack": derived},
+                    f"stack: {derived}, 1 layer(s), unit none\n"
+                    + _table(60, cycle + 7, "layer_stats")
+                    + f"\nrun: {rid}",
                     run_id=rid,
                 )
             )
@@ -304,7 +310,7 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
     out.append(
         Outcome(
             "export_geotiff",
-            {"stack_id": f"flood_v{cycle}", "path": "out/flood.tif"},
+            {"stack": f"flood_v{cycle}", "path": "out/flood.tif"},
             "E-EXPORT-9031: export target out/flood.tif needs approval for an explicit path.\n"
             "Fix: omit path to write under .atlas/analysis/exports or ask the user to approve.",
             error=True,
