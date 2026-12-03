@@ -255,6 +255,8 @@ pub enum ServerMessage {
         sessions: Vec<SessionInfo>,
         #[serde(default)]
         files: Vec<ArtifactFile>,
+        #[serde(default)]
+        files_total: usize,
     },
     Goal {
         #[serde(default)]

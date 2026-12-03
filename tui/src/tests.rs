@@ -621,7 +621,7 @@ fn cancelled_and_failed_tool_rows_say_why_and_cancel_notices_collapse() {
     let text = text_of(&render(&mut app, 120, 24).0);
     assert!(text.contains("failed: no such file"), "{text}");
     assert!(text.contains("⊘ ") && text.contains("cancelled"), "{text}");
-    assert_eq!(text.matches("turn cancelled").count(), 1, "{text}");
+    assert_eq!(text.matches("Stopped at your request").count(), 1, "{text}");
     assert!(!text.contains("Still stopping") && !text.contains("cancel requested"));
 }
 
@@ -660,7 +660,7 @@ fn artifacts_list_shows_analysis_files_with_size_and_age() {
     );
     let screen = text_of(&render(&mut app, 140, 30).0);
     assert!(
-        screen.contains("/ws/.atlas/analysis/figures/ndvi.png")
+        screen.contains("figures/ndvi.png")
             && screen.contains("200 KB")
             && screen.contains("120 B")
             && screen.contains("d ago")
@@ -696,4 +696,44 @@ fn running_and_finished_fetch_rows_show_source_and_dates() {
     );
     assert!(text.contains("landsat8 2024-05-01..2024-05-31"), "{text}");
     assert!(text.contains("sentinel1 2024-01-01..2024-01-31"), "{text}");
+}
+
+#[test]
+fn collapsed_label_skips_header_only_first_line() {
+    let entry = crate::app::ToolEntry {
+        data: crate::protocol::StepPayload {
+            name: "find_scenes".into(),
+            ok: false,
+            error: Some("Invalid arguments for find_scenes:\n  field required".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let label = entry.collapsed_label();
+    assert!(label.contains("failed: field required"), "{label}");
+    assert!(!label.contains("Invalid arguments"), "{label}");
+}
+
+#[test]
+fn argument_summary_fallback_and_cancel_text_without_kind() {
+    let (mut app, ..) = {
+        let (child, rx) = pipe_child();
+        (App::default(), child, rx)
+    };
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"c1","name":"get_satellite_data","summary":""}"#,
+    );
+    feed(
+        &mut app,
+        r#"{"type":"step","call_id":"c1","name":"get_satellite_data","ok":false,"summary":"","error":"tool cancelled by the user","arguments":{"stack":"s2-burn"}}"#,
+    );
+    let text = text_of(&render(&mut app, 120, 24).0);
+    assert!(text.contains("s2-burn"), "{text}");
+}
+
+#[test]
+fn human_size_switches_to_mb_near_a_megabyte() {
+    assert_eq!(super::app::human_size(1_048_500), "1.0 MB");
+    assert_eq!(super::app::human_size(2048), "2 KB");
 }

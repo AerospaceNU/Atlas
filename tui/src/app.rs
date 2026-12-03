@@ -159,12 +159,15 @@ pub fn argument_summary(args: Option<&Value>) -> String {
     parts.join(" ")
 }
 
+/// The single end-of-turn notice after a user cancel (replaces the response text).
+const CANCEL_DONE: &str = "Stopped at your request; conversation kept";
+
 /// True for the transient notices the Esc cancel flow pushes.
 pub fn is_cancel_notice(text: &str) -> bool {
     text == STILL_STOPPING
         || text.starts_with("cancelling")
         || text.starts_with("cancel requested")
-        || text.starts_with("turn cancelled")
+        || text.starts_with(CANCEL_DONE)
 }
 
 /// True when the backend's own error string says the user cancelled the call.
@@ -212,9 +215,9 @@ pub fn session_row(info: &SessionInfo) -> String {
     row
 }
 
-fn human_size(bytes: u64) -> String {
+pub fn human_size(bytes: u64) -> String {
     match bytes {
-        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b as f64 >= 1023.5 * 1024.0 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
         b if b >= 1 << 10 => format!("{:.0} KB", b as f64 / 1024.0),
         b => format!("{b} B"),
     }
@@ -230,13 +233,17 @@ fn human_age(mtime: f64, now: f64) -> String {
     }
 }
 
-/// One `/artifacts` row: absolute path, size and age.
+/// One `/artifacts` row: size and age first, then the path below `.atlas/analysis/`.
 pub fn artifact_row(file: &ArtifactFile, now: f64) -> String {
+    let path = file
+        .path
+        .split_once(".atlas/analysis/")
+        .map_or(file.path.as_str(), |(_, rest)| rest);
     format!(
-        "{}  {}  {}",
-        file.path,
+        "{:>9}  {:>7}  {}",
         human_size(file.size),
-        human_age(file.mtime, now)
+        human_age(file.mtime, now),
+        path
     )
 }
 
@@ -1048,18 +1055,23 @@ impl App {
                 note,
                 sessions,
                 files,
+                files_total,
             } => {
                 if kind == "artifacts" && !files.is_empty() {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0.0, |d| d.as_secs_f64());
-                    self.push_notice(
-                        format!("analysis files ({}, newest first)", files.len()),
-                        false,
-                    );
+                    let total = files_total.max(files.len());
+                    let mut text = if total > files.len() {
+                        format!("analysis files (showing newest {} of {total})", files.len())
+                    } else {
+                        format!("analysis files ({total}, newest first)")
+                    };
                     for file in &files {
-                        self.push_notice(artifact_row(file, now), false);
+                        text.push('\n');
+                        text.push_str(&artifact_row(file, now));
                     }
+                    self.push_notice(text, false);
                     self.opt_note(note);
                     return;
                 }
@@ -1274,7 +1286,8 @@ impl App {
                 self.transcript.push(entry);
             }
         }
-        if !d.response.is_empty() {
+        let cancel_echo = d.cancelled && d.response.trim() == "Stopped at your request.";
+        if !d.response.is_empty() && !cancel_echo {
             match self.transcript.last_mut() {
                 Some(E::Assistant {
                     text,
@@ -1307,7 +1320,7 @@ impl App {
             }
         }
         for (hit, msg, err) in [
-            (d.cancelled, "turn cancelled; conversation kept", false),
+            (d.cancelled, CANCEL_DONE, false),
             (
                 d.stopped_for_budget,
                 "stopped at token or spend budget in .atlas/agent.toml",

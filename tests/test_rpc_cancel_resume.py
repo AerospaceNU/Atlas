@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from atlas.agent import layout
 from atlas.agent.artifacts import LocalArtifactStore
 from atlas.agent.contracts import ChatMessage, ModelResponse, ToolCall, ToolRegistry
 from atlas.agent.runtime import Agent
@@ -78,3 +79,24 @@ def test_list_artifacts_includes_analysis_files(tmp_path: Path) -> None:
     )
     listing = next(e for e in events if e["type"] == "list")
     assert [Path(f["path"]).name for f in listing["files"]] == ["ndvi.png"]
+
+
+def test_cancel_persists_interrupted_flag_and_files_total(tmp_path: Path) -> None:
+    model = CancellingModel()
+    session = _session(tmp_path, model)
+    _run([json.dumps({"type": "user", "text": "go"}), json.dumps({"type": "quit"})], session)
+    assert session.interrupted is True
+    session.session_id = "s1"
+    session.save_state()
+    state = layout.project_session_dir(tmp_path / "workspace", session.session_id) / "state.json"
+    assert json.loads(state.read_text())["interrupted"] is True
+    figures = tmp_path / "workspace" / ".atlas" / "analysis" / "figures"
+    figures.mkdir(parents=True)
+    for i in range(45):
+        (figures / f"f{i}.png").write_bytes(b"x")
+    events = _run(
+        [json.dumps({"type": "list", "kind": "artifacts"}), json.dumps({"type": "quit"})],
+        session,
+    )
+    listing = next(e for e in events if e["type"] == "list")
+    assert len(listing["files"]) == 40 and listing["files_total"] == 45

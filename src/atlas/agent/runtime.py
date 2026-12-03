@@ -1537,6 +1537,17 @@ def tool_summary(call: ToolCall) -> str:
     return call.name
 
 
+def _bbox_text(bbox: Any) -> str:
+    """Return ``west,south,east,north`` to 2 dp for a 4-number bbox, else an empty string."""
+    if (
+        isinstance(bbox, list | tuple)
+        and len(bbox) == 4
+        and all(isinstance(v, int | float) and not isinstance(v, bool) for v in bbox)
+    ):
+        return ",".join(f"{v:.2f}" for v in bbox)
+    return ""
+
+
 def _data_summary(name: str, args: dict[str, Any]) -> str:
     """Return ``name`` plus source, dates and location so parallel fetches differ."""
     sources = args.get("sources")
@@ -1548,6 +1559,8 @@ def _data_summary(name: str, args: dict[str, Any]) -> str:
     lat, lon = args.get("latitude"), args.get("longitude")
     if isinstance(lat, int | float) and isinstance(lon, int | float):
         parts.append(f"{lat:.2f},{lon:.2f}")
+    elif place := _bbox_text(args.get("bbox")):
+        parts.append(place)
     return " ".join([name, *(p for p in parts if p)])[:160]
 
 

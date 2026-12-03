@@ -787,7 +787,9 @@ def _handle_list(session: AgentSession, emit: EmitFn, msg: ListMessage) -> None:
     if sessions_rows:
         payload["sessions"] = sessions_rows
     if kind == "artifacts" and scope == "project" and session.workspace is not None:
-        payload["files"] = layout.list_analysis_files(session.workspace)
+        found = layout.list_analysis_files(session.workspace, limit=None)
+        payload["files"] = found[:40]
+        payload["files_total"] = len(found)
     emit(payload)
 
 

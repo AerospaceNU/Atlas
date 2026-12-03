@@ -1,7 +1,13 @@
 # TUI UX audit
 
 Three sessions drove the real Rust TUI (`uv run atlas`, tmux, 140x45 with one
-resize to 100x30, real OpenRouter key) through the tasks below. Captures are in
+resize to 100x30, real OpenRouter key) through the tasks below. **Provenance:**
+only the `before/` captures (`flood-`, `burn-`, `ndvi-`) are live-model runs. The
+live key later returned HTTP 401, so every before/after capture of a fix
+(`fix*-*.txt`, `final-before.txt`, `final-after.txt`) uses a deterministic
+scripted backend (`scripted_backend.py`, no model, no network) and is synthetic.
+`final-before.txt` / `final-after.txt` run the same script against the
+pre-fix binary and HEAD. Captures are in
 `local/pr-evidence/tui-ux/before/` (gitignored; named `flood-NN`, `burn-NN`,
 `ndvi-NN`, `.txt`). Frictions seen in more than one task are merged and ranked by
 severity x frequency x user impact. Source pointers were checked against
@@ -53,17 +59,23 @@ stacked, with the status already `ready`. The slowness is backend
 (download loop does not poll the scope); the messaging is TUI.
 Captures: `flood-10-esc-once`, `flood-13-esc-twice`, `burn-13-esc1_after`,
 `ndvi-09-esc1`, `ndvi-18-double-esc`.
-Files: `tui/src/app.rs` (`cancel_message` ~L129, `CANCEL_*` strings ~L22,
-done handling ~L1144), `tui/src/input.rs` (`cancel_stage`).
+Files: `tui/src/app.rs` (`cancel_message`, `CANCEL_*` strings,
+done handling), `tui/src/input.rs` (`cancel_stage`).
 Fix: one notice that is replaced (not appended) when the turn ends; collapse
 "Stopped" and "turn cancelled" into one line that says partial downloads are
-kept. Backend (out of scope here): poll the cancel flag between download chunks.
+kept. (Done: one notice, "Stopped at your request; conversation kept"; the
+backend's duplicate response text is suppressed.) Backend (out of scope here): poll the cancel flag between download chunks.
 
 ### 3. Ctrl+R "resume" is a silent no-op after a user cancel (high, 3/3)
 
 **Status: fixed (top-5 fix 2), TUI and backend.** The backend now accepts
 `resume` after a user cancel (`AgentSession._advance` sets `interrupted` from
-`run.cancelled`; the cancelled history is pairing-valid). Verified end to end
+`run.cancelled`; the cancelled history is pairing-valid). This is a small Python
+backend change in `src/atlas/agent/session.py` that the operator can defer; the
+flag is persisted in `state.json`/session meta (pinned in
+`tests/test_rpc_cancel_resume.py`). A reloaded interrupted session opens in
+`Status::Stopped`, so Ctrl+R works there too. If a resumed turn later errors,
+the backend keeps `interrupted` true (the same as any mid-turn failure). Verified end to end
 through the JSON-RPC server with a ScriptedModel in
 `tests/test_rpc_cancel_resume.py`. The fix2 captures were taken against a fake
 backend; the Python path is covered by that test, not by a capture.
@@ -71,15 +83,15 @@ backend; the Python path is covered by that test, not by a capture.
 cancelled and cleared by the next done, error or new conversation;
 `App::can_resume` (limit stop or cancel) gates Ctrl+R in `input.rs` and the
 `Ctrl+R resume` footer hint in `render/status.rs`. Ctrl+R with nothing to resume
-pushes a "nothing to resume" notice. Test:
+shows a transient "nothing to resume" footer hint (cleared on the next key). Test:
 `ctrl_r_resumes_after_cancel_and_explains_when_idle`. Captures:
 `local/pr-evidence/tui-ux/fix2-before.txt`, `fix2-after.txt`.
 
 The help overlay advertises Ctrl+R for an interrupted turn, but
-`tui/src/input.rs` (~L260) only fires when `status == Status::Stopped`, and a
+`tui/src/input.rs`  only fires when `status == Status::Stopped`, and a
 user cancel ends in `Status::Ready`. No message, no hint in the footer.
 Captures: `flood-16-ctrl-r`, `burn-14-ctrl_r`, `ndvi-14-ctrl-r`.
-Files: `tui/src/input.rs`, `tui/src/app.rs` (done handling ~L1144),
+Files: `tui/src/input.rs`, `tui/src/app.rs` (done handling),
 `tui/src/render/status.rs` / `tui/src/render/overlays.rs` (hint).
 Fix: record "last turn was cancelled" and let Ctrl+R resume in that state; show
 "Ctrl+R resume" in the footer after a cancel; print "nothing to resume" when
@@ -92,9 +104,9 @@ the session id (`artifacts: 232b023937af`) because analysis products live in
 `<workspace>/.atlas/analysis`, not the per-session dir. No open or copy-path
 action exists.
 Captures: `flood-24-artifacts`, `burn-40-artifacts2`, `ndvi-27-artifacts`.
-Files: `tui/src/commands.rs` (`/artifacts` ~L331), `tui/src/app.rs` (list
+Files: `tui/src/commands.rs` (`/artifacts`), `tui/src/app.rs` (list
 rendering), Python `src/atlas/agent/layout.py` (`list_entries`) and
-`src/atlas/agent/rpc.py` (list handler ~L764).
+`src/atlas/agent/rpc.py` (list handler).
 Fix: `/artifacts` lists files under `.atlas/analysis/{figures,tables,exports}`
 with absolute path, size and mtime (newest first); optionally `/open N`.
 Status: fixed. The list payload gains an optional `files` array (additive;
@@ -122,15 +134,15 @@ summary when the summary is empty. Progress events remain deferred.
 
 ### 6. Stale tok/s and unlabelled footer numbers (medium, 3/3) — PARTLY FIXED (fix 5)
 
-Fixed: stale tok/s. Deferred: the context-meter denominator (fixed 1M constant,
-so the bar stays near empty) and unlabelled spend.
+Fixed: stale tok/s and spend (now labelled "spent $"). Deferred: the
+context-meter denominator (fixed 1M constant, so the bar stays near empty).
 
-`StreamThroughput::displayed` (`tui/src/app.rs` ~L363) falls back to the last
+`StreamThroughput::displayed` (`tui/src/app.rs`) falls back to the last
 rate when not streaming, so `300 tok/s` sits in the footer for minutes during
-a tool wait or when idle. Spend (`$0.014`) is unlabelled; the context meter
+a tool wait or when idle. Spend (`$0.014`) was unlabelled; the context meter
 denominator is the fixed 1M compaction constant so the bar stays near empty.
 Captures: `flood-15-cancel-wait3`, `burn-05-fetching`, `ndvi-05-fetching-12s`.
-Files: `tui/src/render/status.rs` (~L113), `tui/src/app.rs`.
+Files: `tui/src/render/status.rs` , `tui/src/app.rs`.
 Fix: show tok/s only while a stream is live, otherwise dimmed with a "last"
 prefix or hidden; label spend.
 
@@ -208,7 +220,8 @@ list-handler change).
    Includes collapsing the stacked cancel notices into one.
 2. **Ctrl+R works after a user cancel, with a footer hint and a "nothing to
    resume" notice** (item 3). Files: `tui/src/input.rs`, `tui/src/app.rs`,
-   `tui/src/render/status.rs`.
+   `tui/src/render/status.rs`, `src/atlas/agent/session.py` (backend; operator
+   may defer), `tests/test_rpc_cancel_resume.py`.
 3. **(done) `/artifacts` lists real analysis files** with absolute paths (item 4).
    Files: `src/atlas/agent/rpc.py`, `src/atlas/agent/layout.py`,
    `tui/src/app.rs`. *Operator may defer:* touches the Python side of the
