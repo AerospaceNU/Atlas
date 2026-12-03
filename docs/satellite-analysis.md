@@ -1,7 +1,10 @@
 # Satellite analysis
 
 Reference for the typed satellite tools, the stack format, model plugins and the
-script path. The agent's own short version is `atlas geo guide TOPIC`.
+script path. The agent's own short version is `atlas geo guide TOPIC` (the
+`satellite_guide` tool serves the same text). Topics: `workflow`, `stack`, `masks`,
+`areas`, `models`, `render`, `recipes`, `scripts`, `limits`, and per source `lst`,
+`tropomi`, `smap`, `fire`.
 
 Needs `uv sync --extra geo --extra onnx` for reprojection, geographic inputs
 and learned models. Rule-based paths run without them.

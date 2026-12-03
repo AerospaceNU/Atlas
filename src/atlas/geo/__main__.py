@@ -27,6 +27,10 @@ TOPICS: tuple[str, ...] = (
     "recipes",
     "scripts",
     "limits",
+    "lst",
+    "tropomi",
+    "smap",
+    "fire",
 )
 
 MODELS_BLOCK_MAX = 1100
