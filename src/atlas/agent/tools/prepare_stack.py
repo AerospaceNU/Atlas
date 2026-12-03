@@ -21,7 +21,7 @@ _MAX_LAYERS_SHOWN = 8
 _SAR_KEYS = {"db", "despeckle"}
 _DESPECKLE = ("none", "median3", "lee5")
 _QA_REPORTED = frozenset(
-    {"nodata", "saturated", "cloud", "cloud_shadow", "cirrus", "lowqual", "snow", "outside_aoi"}
+    {"nodata", "saturated", "cloud", "cloud_shadow", "cirrus", "snow", "outside_aoi"}
 )
 
 

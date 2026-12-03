@@ -177,6 +177,12 @@ def test_stack_units_and_qa(tmp_path: Path, layout: str) -> None:
     flagged = stack.plane("lowqual")  # retrieval_qual_flag bit 0, never burned into the data
     assert 0 < flagged.sum() < flagged.size // 4
     assert np.isfinite(data[flagged]).any()
+    # lowqual is stored under the existing "cloud" semantic so main's atlas.stack/1 reader opens it
+    import json
+
+    meta = json.loads((store.root / ".atlas/analysis/stacks/sm_fix/stack.json").read_text())
+    qa = {q["name"]: q["semantic"] for q in meta["qa"]}
+    assert qa["lowqual"] == "cloud"
 
 
 def test_band_math_and_time_series_carry_units(tmp_path: Path) -> None:

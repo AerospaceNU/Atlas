@@ -191,3 +191,25 @@ def test_lst_swath_to_stack_units_and_qa(tmp_path: Path) -> None:
     valid = derived.band("lst_c")[np.isfinite(derived.band("lst_c"))]
     assert valid.min() >= TRUE_K - 273.15 - 0.5
     assert valid.max() <= TRUE_K - 273.15 + 0.1 * N + 0.5
+
+
+def test_coarse_target_flags_cell_with_any_cloud_pixel(tmp_path: Path) -> None:
+    """Multi-class QA (cloud, nodata, ...) is cell-aggregated like the data on coarse grids."""
+    store = LocalArtifactStore(tmp_path / "ws")
+    _pull(store, tmp_path)
+    out = PrepareStackTool().run(
+        {
+            "scenes": SCENE,
+            "bands": ["lst"],
+            "bbox": [134.9, -26.1, 135.2, -25.9],
+            "resolution": 5000,
+            "name": "lst_coarse",
+        },
+        store,
+    )
+    assert "stack lst_coarse" in out.text, out.text
+    stack = Stack.open("lst_coarse", store=store)
+    cloud = stack.plane("cloud")
+    # 6 x 7 cloudy 1 km pixels (~42 km2) cannot fit in one 25 km2 cell: any-flag marks >= 2
+    assert 2 <= cloud.sum() < cloud.size // 2
+    assert stack.plane("nodata").dtype == bool

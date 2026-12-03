@@ -894,51 +894,77 @@ class _SwathBlock:
 _STACK_SEMANTIC = {"lowqual": "cloud"}
 
 
-def _binary_words(preset: str) -> tuple[Any, int, int] | None:
-    """Return ``(rule, flagged_word, clear_word)`` for a one-class QA preset, else None."""
+def _qa_words(preset: str) -> tuple[list[tuple[Any, int]], int] | None:
+    """Return ``([(rule, flagged_word), ...], clear_word)`` for a cell-aggregatable preset.
+
+    One-class presets of either kind qualify; multi-class presets qualify when every class
+    is a bit rule (the words OR together). Anything else returns None (nearest gridding).
+    """
     from atlas.geo.chipmeta import QA_PRESETS
 
-    rules = QA_PRESETS.get(preset, {})
-    if len(rules) != 1:
+    rules = list(QA_PRESETS.get(preset, {}).values())
+    if not rules:
         return None
-    rule = next(iter(rules.values()))
-    values = [int(v) for v in rule["values"]]
-    if rule["kind"] == "bits":
-        return rule, 1 << min(values), 0
-    return rule, min(values), max(values) + 1
+    if len(rules) == 1:
+        rule = rules[0]
+        values = [int(v) for v in rule["values"]]
+        if rule["kind"] == "bits":
+            return [(rule, 1 << min(values))], 0
+        return [(rule, min(values))], max(values) + 1
+    if any(r["kind"] != "bits" for r in rules):
+        return None
+    return [(r, 1 << min(int(v) for v in r["values"])) for r in rules], 0
 
 
 def _swath_qa_mean(
-    var: Any, lat: Any, lon: Any, src: Source, ctx: _Ctx, words: tuple[Any, int, int]
+    var: Any,
+    lat: Any,
+    lon: Any,
+    src: Source,
+    ctx: _Ctx,
+    words: tuple[list[tuple[Any, int]], int],
 ) -> tuple[Any, Any]:
-    """Grid a one-class QA word onto a coarse cell: flagged when ANY source pixel in it is.
+    """Grid QA words onto a coarse cell: each class is flagged when ANY source pixel is.
 
     The data is a cell mean, so a cell mixing flagged and clear pixels holds contaminated
-    values; the QA plane must say so instead of reading one nearest pixel.
+    values; the QA plane must say so instead of reading one nearest pixel. Fill words are
+    treated as not flagged here (the data plane carries the NaN for them).
     """
     from atlas.geo import swath
     from atlas.geo.chipmeta import apply_rule
 
-    rule, flagged, clear = words
+    rules, clear = words
     raw = np.asarray(var.data, dtype=np.float64)
     ok = np.isfinite(raw)
     if var.fill is not None:
         ok &= raw != var.fill
-    hit = apply_rule(rule, np.where(ok, raw, 0).astype(np.uint32)) & ok
-    values = np.where(ok, hit.astype(np.float64), np.nan)
-    frac, covered, _ = swath.to_grid(
-        values, lat, lon, ctx.target, gsd_m=_swath_gsd(src), method="mean"
-    )
-    plane = np.where(np.nan_to_num(frac) > 0, flagged, clear).astype(np.float32)
-    plane[(~covered) | ~np.isfinite(frac)] = np.nan
+    ints = np.where(ok, raw, 0).astype(np.uint32)
+    plane = np.zeros(ctx.target.shape, dtype=np.float32)
+    any_flag = np.zeros(ctx.target.shape, dtype=bool)
+    nan_cell = np.zeros(ctx.target.shape, dtype=bool)
+    covered = None
+    for rule, word in rules:
+        hit = apply_rule(rule, ints) & ok
+        values = np.where(ok, hit.astype(np.float64), np.nan)
+        frac, cov, _ = swath.to_grid(
+            values, lat, lon, ctx.target, gsd_m=_swath_gsd(src), method="mean"
+        )
+        flagged = np.nan_to_num(frac) > 0
+        plane += np.where(flagged, word, 0).astype(np.float32)
+        any_flag |= flagged
+        nan_cell |= ~np.isfinite(frac)
+        covered = cov if covered is None else (covered | cov)
+    assert covered is not None
+    plane = np.where(any_flag, plane, np.float32(clear)).astype(np.float32)
+    plane[nan_cell | ~covered] = np.nan
     return plane, covered
 
 
 def _read_swath_tile(src: Source, ctx: _Ctx, *, qa: bool) -> tuple[Any, Any, Any, Any]:
     """Read a NetCDF swath variable and grid it onto the target.
 
-    QA words stay intact on the nearest path; on cell-mean (coarse) targets a one-class QA
-    plane is flagged where any contributing pixel is, matching the data binning.
+    QA words stay intact on the nearest path; on cell-mean (coarse) targets a QA plane
+    (one-class, or multi-class of bit rules) is flagged where any contributing pixel is, matching the data binning.
     """
     from atlas.geo import calibrate, swath, warp
 
@@ -947,8 +973,8 @@ def _read_swath_tile(src: Source, ctx: _Ctx, *, qa: bool) -> tuple[Any, Any, Any
     var = swath.read_variable(src.path, chip.band.var_path, decode=not qa)
     same_file = src.geoloc is not None and src.geoloc == src.path
     lat, lon = _swath_geoloc(src, var.driver if same_file else None)
-    words = _binary_words(str(chip.qa_preset)) if qa else None
-    coarse = ctx.target.xres >= swath._MEAN_FROM_RATIO * _swath_gsd(src)
+    words = _qa_words(str(chip.qa_preset)) if qa else None
+    coarse = swath.is_coarse(ctx.target, _swath_gsd(src))
     if qa and coarse and words is not None:
         plane, covered = _swath_qa_mean(var, lat, lon, src, ctx, words)
         method = "mean"

@@ -49,7 +49,7 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   `prepare_stack` reads them through rasterio's GDAL NetCDF driver (no extra
   dependency) and `atlas.geo.swath` places the pixels on the target UTM grid (nearest
   pixel within one source pixel, or the cell mean when the cell is at least 1.5 source
-  pixels). The layer is `lst` in `K`; `flags_in` `confidence_in` becomes QA planes
+  pixels; the QA planes are cell-aggregated the same way, flagged when any pixel in the cell is). The layer is `lst` in `K`; `flags_in` `confidence_in` becomes QA planes
   (`cloud` from bit 14 `summary_cloud`, `nodata` from bit 5 `unfilled`), never burned
   into the data. Use `band_math(expression="lst - 273.15", unit="degC")` for Celsius.
   Orphan pixels are not used. The `lst` guide topic holds the call sequence.
@@ -60,11 +60,16 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   `latitude`, `longitude` and `qa_value`. The download is whole and its sidecar records
   all four variable paths. The swath reader is the one above; geolocation is read from
   the data file itself. `qa_value` (0-100) becomes the `lowqual` QA plane for values at or
-  below 75 (NO2's own advice; for CH4 and CO a harness cutoff, not a per-product recommendation), never burned into the data. On a coarse target (cells of 1.5 source pixels or more) a cell is flagged when any contributing
-  pixel is, matching the cell-mean data; finer targets use the nearest pixel. The plane is named
-  `lowqual` and stored with the existing `cloud` semantic, so older atlas.stack/1 readers open it
-  and default masks drop it. The catalog has no cloud filter and the offline archive lags weeks behind real time. The
-  `tropomi` guide topic holds the call sequence.
+  below 75 (NO2's own advice; for CH4 and CO a harness cutoff, not a per-product
+  recommendation), never burned into the data.
+
+  On a coarse target (cells of 1.5 source pixels or more) a cell is flagged when any
+  contributing pixel is, matching the cell-mean data; finer targets use the nearest pixel.
+  The plane is named `lowqual` and stored with the existing `cloud` semantic, so older
+  atlas.stack/1 readers open it and default masks drop it. `lowqual` is not a semantic:
+  address low-quality planes by name or through the `cloud` semantic, and use
+  `mask="none"` to see unfiltered values. The catalog has no cloud filter and the offline
+  archive lags weeks behind real time. The `tropomi` guide topic holds the call sequence.
 - **SMAP L3 passive soil moisture (HDF5, one file per day).** `smap_l3`
   (`SPL3SMP_E`, 9 km EASE-Grid 2.0; not yet verified against a real file, only fixtures) publishes the
   file under a granule-named `gov/...` https asset (the `s3_` twin needs AWS access and is
@@ -81,7 +86,8 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   points outside the grid are dropped and reported. `area_table` (`stat=sum`) and `render_map`
   take the result unchanged. The `fire` guide topic holds the call sequence.
 - **Valid pixels.** `valid("clear")` is finite in the used layers and none of
-  nodata, saturated, cloud, cloud_shadow, cirrus, lowqual, outside_aoi in this stack's
+  nodata, saturated, cloud (`lowqual` planes are stored as cloud), cloud_shadow, cirrus,
+  outside_aoi in this stack's
   planes or in `mask_with` stacks. Snow, water and adjacent stay valid.
 - **QA presets** by name: `s2-scl`, `landsat-qa-pixel`, `hls-fmask`.
   `dilate_px` grows cloud, shadow and cirrus. Planes are never burned into data.

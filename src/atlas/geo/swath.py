@@ -25,6 +25,7 @@ from atlas.geo.grid import Grid, lonlat_bounds_of, lonlat_to_crs
 __all__ = [
     "Variable",
     "grid_points",
+    "is_coarse",
     "nominal_grid",
     "read_geolocation",
     "read_variable",
@@ -35,6 +36,12 @@ _M_PER_DEG = 111_320.0
 _MEAN_FROM_RATIO = 1.5
 _NEAREST_RADIUS = 1.0
 _PAD_DEG = 0.5
+
+
+def is_coarse(grid: Grid, gsd_m: float) -> bool:
+    """Return True when cells are wide enough that gridding takes a cell mean."""
+    return bool(grid.xres >= _MEAN_FROM_RATIO * gsd_m)
+
 
 Array = NDArray[np.float32]
 
@@ -253,7 +260,7 @@ def grid_points(
         raise GeoError(fix(f"unknown swath method {method!r}.", "method='mean' or 'nearest'"))
     used = method
     if method == "auto":
-        used = "mean" if grid.xres >= _MEAN_FROM_RATIO * gsd_m else "nearest"
+        used = "mean" if is_coarse(grid, gsd_m) else "nearest"
     ones = np.ones_like(values)
     if x.size == 0:
         return (
