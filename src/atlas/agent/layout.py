@@ -287,6 +287,31 @@ def list_entries(atlas_root: Path, kind: str) -> list[str]:
     return sorted(path.name for path in directory.iterdir()) if directory.is_dir() else []
 
 
+def list_analysis_files(workspace: Path, *, limit: int = 40) -> list[dict[str, object]]:
+    """List figures, tables and exports under ``<workspace>/.atlas/analysis``, newest first.
+
+    Read-only; each row has an absolute ``path``, byte ``size`` and ``mtime`` (epoch seconds).
+    """
+    base = workspace / ".atlas" / "analysis"
+    rows: list[tuple[float, Path, int]] = []
+    for sub in ("figures", "tables", "exports"):
+        directory = base / sub
+        if not directory.is_dir():
+            continue
+        for path in directory.rglob("*"):
+            try:
+                if path.is_file() and not path.is_symlink():
+                    st = path.stat()
+                    rows.append((st.st_mtime, path, st.st_size))
+            except OSError:
+                continue
+    rows.sort(key=lambda r: r[0], reverse=True)
+    return [
+        {"path": str(path.resolve()), "size": size, "mtime": mtime}
+        for mtime, path, size in rows[:limit]
+    ]
+
+
 def remove_entry(atlas_root: Path, kind: str, name: str, *, confirm: bool) -> None:
     """Remove one named entry inside ``atlas_root`` (requiring ``confirm=True``)."""
     if not confirm:

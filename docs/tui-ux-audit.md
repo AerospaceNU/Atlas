@@ -79,7 +79,7 @@ Fix: record "last turn was cancelled" and let Ctrl+R resume in that state; show
 "Ctrl+R resume" in the footer after a cancel; print "nothing to resume" when
 the key is not applicable.
 
-### 4. Figures and tables cannot be found or opened (high, 3/3)
+### 4. Figures and tables cannot be found or opened (high, 3/3) — FIXED (fix 3)
 
 The deliverable is a workspace-relative path in prose. `/artifacts` prints only
 the session id (`artifacts: 232b023937af`) because analysis products live in
@@ -91,6 +91,9 @@ rendering), Python `src/atlas/agent/layout.py` (`list_entries`) and
 `src/atlas/agent/rpc.py` (list handler ~L764).
 Fix: `/artifacts` lists files under `.atlas/analysis/{figures,tables,exports}`
 with absolute path, size and mtime (newest first); optionally `/open N`.
+Status: fixed. The list payload gains an optional `files` array (additive;
+`items` unchanged) from `layout.list_analysis_files`; the TUI renders path, size
+and age. No `/open`. Captures: `fix3-before.txt`, `fix3-after.txt`.
 
 ### 5. Running tool rows carry no arguments; parallel rows are indistinguishable (high, 3/3; critical for ndvi)
 
@@ -193,7 +196,7 @@ list-handler change).
 2. **Ctrl+R works after a user cancel, with a footer hint and a "nothing to
    resume" notice** (item 3). Files: `tui/src/input.rs`, `tui/src/app.rs`,
    `tui/src/render/status.rs`.
-3. **`/artifacts` lists real analysis files** with absolute paths (item 4).
+3. **(done) `/artifacts` lists real analysis files** with absolute paths (item 4).
    Files: `src/atlas/agent/rpc.py`, `src/atlas/agent/layout.py`,
    `tui/src/app.rs`. *Operator may defer:* touches the Python side of the
    protocol and the list payload shape; no `/open` action in this PR.

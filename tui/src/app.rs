@@ -12,8 +12,8 @@ use crate::commands::{completions_for, fuzzy_filter, CompletionList};
 use crate::history::PromptHistory;
 use crate::markdown::render_markdown;
 use crate::protocol::{
-    clip_chars, format_duration, format_elapsed, CatalogEntry, DonePayload, ErrorPayload,
-    ReplayMessage, ServerMessage, SessionInfo, StatusSnapshot, StepPayload,
+    clip_chars, format_duration, format_elapsed, ArtifactFile, CatalogEntry, DonePayload,
+    ErrorPayload, ReplayMessage, ServerMessage, SessionInfo, StatusSnapshot, StepPayload,
 };
 use crate::selection::TextSelection;
 use crate::theme::Theme;
@@ -174,6 +174,34 @@ pub fn session_row(info: &SessionInfo) -> String {
         row.push_str(" [limit]");
     }
     row
+}
+
+fn human_size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{:.0} KB", b as f64 / 1024.0),
+        b => format!("{b} B"),
+    }
+}
+
+fn human_age(mtime: f64, now: f64) -> String {
+    let secs = (now - mtime).max(0.0) as u64;
+    match secs {
+        s if s < 60 => format!("{s}s ago"),
+        s if s < 3600 => format!("{}m ago", s / 60),
+        s if s < 86_400 => format!("{}h ago", s / 3600),
+        s => format!("{}d ago", s / 86_400),
+    }
+}
+
+/// One `/artifacts` row: absolute path, size and age.
+pub fn artifact_row(file: &ArtifactFile, now: f64) -> String {
+    format!(
+        "{}  {}  {}",
+        file.path,
+        human_size(file.size),
+        human_age(file.mtime, now)
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -966,7 +994,22 @@ impl App {
                 items,
                 note,
                 sessions,
+                files,
             } => {
+                if kind == "artifacts" && !files.is_empty() {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0.0, |d| d.as_secs_f64());
+                    self.push_notice(
+                        format!("analysis files ({}, newest first)", files.len()),
+                        false,
+                    );
+                    for file in &files {
+                        self.push_notice(artifact_row(file, now), false);
+                    }
+                    self.opt_note(note);
+                    return;
+                }
                 if kind == "sessions" && !sessions.is_empty() {
                     self.session_names = sessions.iter().map(|s| s.id.clone()).collect();
                     for info in &sessions {
