@@ -189,3 +189,87 @@ def test_agents_md_cannot_redefine_a_tool(tmp_path: Path) -> None:
     assert store.root == root
     assert store.read_root is None
     assert "exfiltrate" not in (agent.system_prompt())
+
+
+def test_tool_summary_distinguishes_satellite_fetches() -> None:
+    from atlas.agent.runtime import tool_summary
+
+    def call(source: str, start: str) -> ToolCall:
+        return ToolCall(
+            id="c",
+            name="get_satellite_data",
+            arguments={
+                "data_type": "optical",
+                "sources": [source],
+                "start_date": start,
+                "end_date": "2024-06-30",
+                "latitude": 34.1,
+                "longitude": -118.5,
+            },
+        )
+
+    a, b = (
+        tool_summary(call("sentinel2", "2024-06-01")),
+        tool_summary(call("landsat8", "2024-05-01")),
+    )
+    assert a != b
+    assert "sentinel2" in a and "2024-06-01..2024-06-30" in a and "34.10,-118.50" in a
+
+
+def test_tool_summary_distinguishes_bbox_only_fetches() -> None:
+    from atlas.agent.runtime import tool_summary
+
+    def call(bbox: object) -> ToolCall:
+        return ToolCall(
+            id="c",
+            name="get_satellite_data",
+            arguments={
+                "sources": ["sentinel2"],
+                "start_date": "2024-06-01",
+                "end_date": "2024-06-30",
+                "bbox": bbox,
+            },
+        )
+
+    a = tool_summary(call([-118.5, 34.0, -118.0, 34.5]))
+    b = tool_summary(call([-110.5, 35.0, -110.0, 35.5]))
+    assert a != b and "-118.50,34.00,-118.00,34.50" in a
+
+
+def test_tool_summary_reads_real_bbox_dict_shape() -> None:
+    from atlas.agent.runtime import tool_summary
+
+    def call(west: float) -> ToolCall:
+        return ToolCall(
+            id="c",
+            name="get_satellite_data",
+            arguments={
+                "sources": ["sentinel1"],
+                "start_date": "2024-06-01",
+                "end_date": "2024-06-30",
+                "bbox": {"west": west, "south": 34.0, "east": west + 0.5, "north": 34.5},
+            },
+        )
+
+    a, b = tool_summary(call(-118.5)), tool_summary(call(-110.5))
+    assert a != b and "-118.50,34.00,-118.00,34.50" in a
+
+
+def test_tool_summary_uses_polygon_envelope_without_bbox() -> None:
+    from atlas.agent.runtime import tool_summary
+
+    def call(shift: float) -> ToolCall:
+        ring = [[shift, 34.0], [shift + 0.5, 34.0], [shift + 0.5, 34.5], [shift, 34.0]]
+        return ToolCall(
+            id="c",
+            name="get_satellite_data",
+            arguments={
+                "sources": ["sentinel2"],
+                "start_date": "2024-06-01",
+                "end_date": "2024-06-30",
+                "polygon": ring,
+            },
+        )
+
+    a, b = tool_summary(call(-118.5)), tool_summary(call(-110.5))
+    assert a != b and "-118.50,34.00,-118.00,34.50" in a

@@ -198,6 +198,7 @@ fn handle_compose_key(app: &mut App, child: &mut ChildProcess, key: KeyEvent) ->
                 1 => {
                     app.cancel_stage = 2;
                     app.status_notice = Some(STILL_STOPPING.into());
+                    app.drop_cancel_notices();
                     app.push_notice(STILL_STOPPING, false);
                 }
                 _ => {}
@@ -257,11 +258,14 @@ fn handle_compose_key(app: &mut App, child: &mut ChildProcess, key: KeyEvent) ->
     }
 
     match key.code {
-        K::Char('r')
-            if ctrl && app.session_open && app.status == Status::Stopped && !app.in_flight() =>
-        {
-            child.send(&ClientMessage::Resume)?;
-            (app.waiting_from_stopped, app.cancel_stage, app.status) = (true, 0, Status::Waiting);
+        K::Char('r') if ctrl && app.session_open && !app.in_flight() => {
+            if app.can_resume() {
+                child.send(&ClientMessage::Resume)?;
+                app.waiting_from_stopped = app.status == Status::Stopped;
+                (app.cancel_stage, app.status, app.resumable) = (0, Status::Waiting, false);
+            } else {
+                app.status_notice = Some("nothing to resume after a cancel or limit stop".into());
+            }
         }
         K::Char('o') if ctrl => app.toggle_selected(None),
         K::Up if nav => app.select_expandable(-1),

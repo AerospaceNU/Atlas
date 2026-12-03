@@ -75,6 +75,15 @@ impl Compaction {
     }
 }
 
+/// One analysis product (figure, table or export) listed by `/artifacts`.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct ArtifactFile {
+    pub path: String,
+    pub size: u64,
+    pub mtime: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct SessionInfo {
@@ -244,6 +253,10 @@ pub enum ServerMessage {
         note: Option<String>,
         #[serde(default)]
         sessions: Vec<SessionInfo>,
+        #[serde(default)]
+        files: Vec<ArtifactFile>,
+        #[serde(default)]
+        files_total: usize,
     },
     Goal {
         #[serde(default)]

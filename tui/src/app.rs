@@ -1,5 +1,6 @@
 //! Core TUI state, live streaming transcript, and v2 server message reducer.
 
+use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -12,8 +13,8 @@ use crate::commands::{completions_for, fuzzy_filter, CompletionList};
 use crate::history::PromptHistory;
 use crate::markdown::render_markdown;
 use crate::protocol::{
-    clip_chars, format_duration, format_elapsed, CatalogEntry, DonePayload, ErrorPayload,
-    ReplayMessage, ServerMessage, SessionInfo, StatusSnapshot, StepPayload,
+    clip_chars, format_duration, format_elapsed, ArtifactFile, CatalogEntry, DonePayload,
+    ErrorPayload, ReplayMessage, ServerMessage, SessionInfo, StatusSnapshot, StepPayload,
 };
 use crate::selection::TextSelection;
 use crate::theme::Theme;
@@ -125,6 +126,112 @@ pub fn clean_tool_summary<'a>(tool: &str, raw_summary: &'a str) -> (&'a str, boo
     (stripped, false)
 }
 
+/// `lat,lon` or `west,south,east,north` (2 dp) from fetch arguments, when present.
+fn location_text(map: &serde_json::Map<String, Value>) -> Option<String> {
+    if let (Some(lat), Some(lon)) = (
+        map.get("latitude").and_then(Value::as_f64),
+        map.get("longitude").and_then(Value::as_f64),
+    ) {
+        return Some(format!("{lat:.2},{lon:.2}"));
+    }
+    let from_bbox = map.get("bbox").and_then(|b| {
+        let nums: Vec<f64> = if let Some(o) = b.as_object() {
+            ["west", "south", "east", "north"]
+                .iter()
+                .filter_map(|k| o.get(*k).and_then(Value::as_f64))
+                .collect()
+        } else {
+            b.as_array()?.iter().filter_map(Value::as_f64).collect()
+        };
+        (nums.len() == 4).then(|| {
+            nums.iter()
+                .map(|v| format!("{v:.2}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+    });
+    from_bbox.or_else(|| polygon_envelope(map.get("polygon")?))
+}
+
+/// Envelope (`west,south,east,north`) of a `[[lon, lat], ...]` ring.
+fn polygon_envelope(poly: &Value) -> Option<String> {
+    let mut e = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let ring = poly.as_array().filter(|r| !r.is_empty())?;
+    for v in ring {
+        let p = v.as_array()?;
+        let (x, y) = (p.first()?.as_f64()?, p.get(1)?.as_f64()?);
+        e = [e[0].min(x), e[1].min(y), e[2].max(x), e[3].max(y)];
+    }
+    Some(e.map(|v| format!("{v:.2}")).join(","))
+}
+
+/// Derives a short "source dates" label from tool arguments when the backend sent no summary.
+pub fn argument_summary(args: Option<&Value>) -> String {
+    let Some(map) = args.and_then(Value::as_object) else {
+        return String::new();
+    };
+    let text = |k: &str| map.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let source = map
+        .get("sources")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .filter(|s| !s.is_empty())
+        .or_else(|| text("data_type").map(str::to_string));
+    let mut parts: Vec<String> = source.into_iter().collect();
+    if let (Some(a), Some(b)) = (text("start_date"), text("end_date")) {
+        parts.push(format!("{a}..{b}"));
+    }
+    if let Some(place) = location_text(map) {
+        parts.push(place);
+    }
+    if parts.is_empty() {
+        if let Some(v) = text("id")
+            .or_else(|| text("stack"))
+            .or_else(|| text("path"))
+        {
+            parts.push(v.to_string());
+        }
+    }
+    parts.join(" ")
+}
+
+/// The single end-of-turn notice after a user cancel (replaces the response text).
+const CANCEL_DONE: &str = "Stopped at your request; conversation kept";
+
+/// True for the transient notices the Esc cancel flow pushes.
+pub fn is_cancel_notice(text: &str) -> bool {
+    text == STILL_STOPPING
+        || text.starts_with("cancelling")
+        || text.starts_with("cancel requested")
+        || text.starts_with(CANCEL_DONE)
+}
+
+/// Backend wording the cancel flow keys on. Keep in step with `src/atlas/agent/runtime.py`
+/// (`error="cancelled by the user"`) and `tools/BashTool.py` (`Command cancelled`); the Python
+/// test `test_cancel_wordings_are_pinned` fails if either changes.
+/// `_STOPPED_CANCELLED` in runtime.py, the response text the TUI replaces with one notice.
+const STOPPED_ECHO: &str = "Stopped at your request.";
+const CANCEL_ERROR: &str = "cancelled by the user";
+const CANCEL_RESULT_BASH: &str = "Command cancelled";
+const CANCEL_RESULT_PLAIN: &str = "cancelled";
+
+/// True when the backend says the user cancelled the call, in its error or, for tools that
+/// return a normal result after a kill (`bash`, geo tools), in the result's first line.
+fn mentions_cancel(d: &StepPayload) -> bool {
+    let first = d.text.lines().next().unwrap_or("").trim();
+    d.error
+        .as_deref()
+        .is_some_and(|e| e.to_lowercase().contains(CANCEL_ERROR))
+        || first == CANCEL_RESULT_PLAIN
+        || first.starts_with(CANCEL_RESULT_BASH)
+}
+
 /// Words the first Esc by what is running; never promises more than the tool class delivers.
 pub fn cancel_message(activity: &Option<Activity>) -> String {
     match activity {
@@ -161,6 +268,46 @@ pub fn session_row(info: &SessionInfo) -> String {
         row.push_str(" [limit]");
     }
     row
+}
+
+pub fn human_size(bytes: u64) -> String {
+    match bytes {
+        b if b as f64 >= 1023.5 * 1024.0 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{:.0} KB", b as f64 / 1024.0),
+        b => format!("{b} B"),
+    }
+}
+
+fn human_age(mtime: f64, now: f64) -> String {
+    let secs = (now - mtime).max(0.0) as u64;
+    match secs {
+        s if s < 60 => format!("{s}s ago"),
+        s if s < 3600 => format!("{}m ago", s / 60),
+        s if s < 86_400 => format!("{}h ago", s / 3600),
+        s => format!("{}d ago", s / 86_400),
+    }
+}
+
+/// Replaces a leading `home` directory with `~` so long absolute paths stay readable.
+pub fn tilde_path(path: &str, home: Option<&str>) -> String {
+    match home.filter(|h| !h.is_empty() && *h != "/") {
+        Some(h) => match path.strip_prefix(h) {
+            Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+            _ => path.to_string(),
+        },
+        None => path.to_string(),
+    }
+}
+
+/// One `/artifacts` row: size and age first, then the absolute path (`~` for home).
+pub fn artifact_row(file: &ArtifactFile, now: f64) -> String {
+    let home = std::env::var("HOME").ok();
+    format!(
+        "{:>9}  {:>7}  {}",
+        human_size(file.size),
+        human_age(file.mtime, now),
+        tilde_path(&file.path, home.as_deref())
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -216,6 +363,11 @@ pub struct ToolEntry {
 }
 
 impl ToolEntry {
+    /// True when the backend reported the call as cancelled by the user.
+    pub fn is_cancelled(&self) -> bool {
+        self.data.error_kind.as_deref() == Some("cancelled")
+    }
+
     pub fn collapsed_label(&self) -> String {
         let d = &self.data;
         let (cleaned, in_background) = clean_tool_summary(&d.name, &d.summary);
@@ -224,7 +376,14 @@ impl ToolEntry {
         } else {
             tool_display_name(&d.name)
         };
-        let summary = clip_chars(cleaned, 60);
+        let fallback;
+        let cleaned = if cleaned.is_empty() {
+            fallback = argument_summary(d.arguments.as_ref());
+            fallback.as_str()
+        } else {
+            cleaned
+        };
+        let summary = clip_chars(cleaned, 84);
         if !summary.is_empty() {
             s.push(' ');
             s.push_str(&summary);
@@ -232,8 +391,24 @@ impl ToolEntry {
         if self.running {
             s.push('…');
         } else {
-            if !d.ok {
+            if self.is_cancelled() {
+                s.push_str(" cancelled");
+            } else if !d.ok {
                 s.push_str(" failed");
+                let first = d.error.as_deref().and_then(|e| {
+                    let mut lines = e.lines().map(str::trim).filter(|l| !l.is_empty());
+                    let head = lines.next()?;
+                    // A header such as "Invalid arguments for x:" says nothing; use the detail.
+                    if head.ends_with(':') {
+                        lines.next().or(Some(head))
+                    } else {
+                        Some(head)
+                    }
+                });
+                if let Some(line) = first {
+                    s.push_str(": ");
+                    s.push_str(&clip_chars(line, 80));
+                }
             }
             if d.duration_ms > 0 {
                 s.push_str(&format!(" ({})", format_duration(d.duration_ms)));
@@ -360,15 +535,13 @@ impl StreamThroughput {
         *self = Self::default();
     }
 
-    pub fn displayed(&self, fallback: Option<f64>) -> (Option<f64>, bool) {
-        if let Some(live) = self.live_tps.filter(|t| t.is_finite() && *t > 0.0) {
-            return (Some(live), true);
+    /// Rate to show in the footer: only while a stream is live. A held rate
+    /// from an earlier stream is stale during tool waits and idle, so hide it.
+    pub fn displayed(&self) -> (Option<f64>, bool) {
+        match self.live_tps.filter(|t| t.is_finite() && *t > 0.0) {
+            Some(live) => (Some(live), true),
+            None => (None, false),
         }
-        let held = self
-            .last_tps
-            .or(fallback)
-            .filter(|t| t.is_finite() && *t > 0.0);
-        (held, false)
     }
 }
 
@@ -386,6 +559,8 @@ pub struct App {
     pub mode: Mode,
     pub status: Status,
     pub waiting_from_stopped: bool,
+    /// True after a user cancel: the conversation is intact and Ctrl+R continues it.
+    pub resumable: bool,
     pub session_open: bool,
     pub last_stderr: Option<String>,
     pub activity: Option<Activity>,
@@ -548,6 +723,23 @@ impl App {
         self.dirty = true;
     }
 
+    /// Removes "cancelling..." style notices after the last user message, wherever they sit,
+    /// so one final notice replaces the stack even if a late tool row landed after them.
+    pub fn drop_cancel_notices(&mut self) {
+        let start = self
+            .transcript
+            .iter()
+            .rposition(|e| matches!(e, TranscriptEntry::User(_)))
+            .map_or(0, |i| i + 1);
+        let mut idx = 0;
+        self.transcript.retain(|e| {
+            let keep = idx < start
+                || !matches!(e, TranscriptEntry::Notice { text, .. } if is_cancel_notice(text));
+            idx += 1;
+            keep
+        });
+    }
+
     fn note_or(&mut self, note: Option<String>, fallback: String, is_error: bool) {
         self.push_notice(note.filter(|s| !s.is_empty()).unwrap_or(fallback), is_error);
     }
@@ -630,14 +822,14 @@ impl App {
     }
 
     pub fn displayed_tps(&self) -> (Option<f64>, bool) {
-        self.throughput
-            .displayed(self.status_snapshot.tokens_per_second)
+        self.throughput.displayed()
     }
 
     pub fn reset_conversation(&mut self) {
         self.transcript.clear();
         self.throughput.reset();
         (self.status, self.waiting_from_stopped, self.cancel_stage) = (Status::Ready, false, 0);
+        self.resumable = false;
         self.set_activity(None);
         (self.pending_permission, self.selected) = (None, None);
         (self.reveal_selected, self.scroll, self.scroll_max) = (false, 0, 0);
@@ -681,6 +873,11 @@ impl App {
                 _ => None,
             })
         })?
+    }
+
+    /// True when Ctrl+R has something to continue (limit stop or user cancel).
+    pub fn can_resume(&self) -> bool {
+        self.status == Status::Stopped || (self.resumable && self.status == Status::Ready)
     }
 
     fn adopt_status(&mut self, mut status: StatusSnapshot, streaming_model: bool) {
@@ -920,7 +1117,27 @@ impl App {
                 items,
                 note,
                 sessions,
+                files,
+                files_total,
             } => {
+                if kind == "artifacts" && !files.is_empty() {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0.0, |d| d.as_secs_f64());
+                    let total = files_total.max(files.len());
+                    let mut text = if total > files.len() {
+                        format!("analysis files (showing newest {} of {total})", files.len())
+                    } else {
+                        format!("analysis files ({total}, newest first)")
+                    };
+                    for file in &files {
+                        text.push('\n');
+                        text.push_str(&artifact_row(file, now));
+                    }
+                    self.push_notice(text, false);
+                    self.opt_note(note);
+                    return;
+                }
                 if kind == "sessions" && !sessions.is_empty() {
                     self.session_names = sessions.iter().map(|s| s.id.clone()).collect();
                     for info in &sessions {
@@ -1072,11 +1289,15 @@ impl App {
             self.pending_permission = None;
         }
         self.finalize_streams();
+        let cancel_requested = self.cancel_stage > 0;
         if let Some(t) = self.find_tool(&s.call_id, true) {
             if s.summary.is_empty() {
                 s.summary = std::mem::take(&mut t.data.summary);
             }
             (t.data, t.running) = (s, false);
+            if cancel_requested && t.data.error_kind.is_none() && mentions_cancel(&t.data) {
+                t.data.error_kind = Some("cancelled".into());
+            }
         } else {
             self.transcript
                 .push(TranscriptEntry::Tool(Box::new(ToolEntry {
@@ -1090,6 +1311,9 @@ impl App {
 
     fn apply_done(&mut self, d: DonePayload) {
         use TranscriptEntry as E;
+        if d.cancelled {
+            self.drop_cancel_notices();
+        }
         self.throughput.end_stream();
         self.set_activity(None);
         (
@@ -1098,6 +1322,7 @@ impl App {
             self.cancel_stage,
         ) = (None, None, 0);
         self.waiting_from_stopped = false;
+        self.resumable = d.cancelled;
         self.adopt_status(d.status, false);
         let has_thought = self
             .transcript
@@ -1124,7 +1349,8 @@ impl App {
                 self.transcript.push(entry);
             }
         }
-        if !d.response.is_empty() {
+        let cancel_echo = d.cancelled && d.response.trim() == STOPPED_ECHO;
+        if !d.response.is_empty() && !cancel_echo {
             match self.transcript.last_mut() {
                 Some(E::Assistant {
                     text,
@@ -1140,8 +1366,24 @@ impl App {
             }
         }
         self.finalize_streams();
+        if d.cancelled {
+            for e in self
+                .transcript
+                .iter_mut()
+                .rev()
+                .take_while(|e| !matches!(e, E::User(_)))
+            {
+                if let E::Tool(t) = e {
+                    if t.running {
+                        t.running = false;
+                        t.data.ok = false;
+                        t.data.error_kind = Some("cancelled".into());
+                    }
+                }
+            }
+        }
         for (hit, msg, err) in [
-            (d.cancelled, "turn cancelled; conversation kept", false),
+            (d.cancelled, CANCEL_DONE, false),
             (
                 d.stopped_for_budget,
                 "stopped at token or spend budget in .atlas/agent.toml",
@@ -1175,6 +1417,7 @@ impl App {
         if matches!(self.mode, Mode::ModelPicker(ref s) if s.loading) {
             self.mode = Mode::Compose;
         }
+        self.resumable = false;
         self.finalize_streams();
         if let Some(s) = e.status {
             self.adopt_status(s, false);

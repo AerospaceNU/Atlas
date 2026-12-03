@@ -2096,3 +2096,24 @@ def test_goal_set_mid_conversation_is_its_own_user_message(tmp_path: Path) -> No
 
 def _session_from(agent: Agent) -> AgentSession:
     return AgentSession(agent)
+
+
+def test_list_analysis_files_newest_first(tmp_path):
+    import os
+
+    from atlas.agent import layout
+
+    base = tmp_path / ".atlas" / "analysis"
+    (base / "figures").mkdir(parents=True)
+    (base / "tables").mkdir()
+    (base / "stacks").mkdir()
+    old = base / "figures" / "old.png"
+    new = base / "tables" / "new.csv"
+    old.write_bytes(b"x" * 10)
+    new.write_bytes(b"y" * 5)
+    (base / "stacks" / "ignored.npy").write_bytes(b"z")
+    os.utime(old, (1000, 1000))
+    rows = layout.list_analysis_files(tmp_path)
+    assert [r["path"] for r in rows] == [str(new.resolve()), str(old.resolve())]
+    assert rows[1]["size"] == 10
+    assert layout.list_analysis_files(tmp_path / "missing") == []

@@ -536,7 +536,7 @@ fn thinking_and_running_tool_never_render_duplicate_spinners() {
 }
 
 #[test]
-fn tps_updates_live_stays_sticky_during_tools_and_fits_narrow_status() {
+fn tps_shows_only_while_streaming_and_hides_when_stale() {
     let mut app = test_app();
     let theme = Theme::truecolor();
     feed(
@@ -578,16 +578,15 @@ fn tps_updates_live_stays_sticky_during_tools_and_fits_narrow_status() {
     );
     let (held, is_live_during_tool) = app.displayed_tps();
     assert!(!is_live_during_tool);
-    assert_eq!(held, Some(92.4));
-    assert!(dashboard_text(&app, &theme).contains("92 tok/s"));
-
-    // Narrow status bar drops provider/ prefix so tok/s stays visible.
-    let compact = dashboard_text_width(&app, &theme, 82);
-    assert!(
-        compact.contains("deepseek-v4.1-flash")
-            && !compact.contains("deepseek/deepseek-v4.1-flash")
-            && compact.contains("92 tok/s")
+    assert_eq!(
+        held, None,
+        "a stale rate must not show outside a live stream"
     );
+    assert!(!dashboard_text(&app, &theme).contains("tok/s"));
+
+    // Narrow status bar still renders the model.
+    let compact = dashboard_text_width(&app, &theme, 82);
+    assert!(compact.contains("deepseek-v4.1-flash") && !compact.contains("tok/s"));
 
     // Switching to another model clears old model's throughput.
     feed(
@@ -595,4 +594,226 @@ fn tps_updates_live_stays_sticky_during_tools_and_fits_narrow_status() {
         r#"{"type":"model_selected","model":"openai/gpt-5","status":{"model":"openai/gpt-5"}}"#,
     );
     assert_eq!(app.displayed_tps().0, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelled_and_failed_tool_rows_say_why_and_cancel_notices_collapse() {
+    let (mut child, rx) = pipe_child();
+    let mut app = test_app();
+    feed(
+        &mut app,
+        r#"{"type":"step","call_id":"f1","name":"read_file","summary":"read_file: a.txt","ok":false,"duration_ms":10,"error":"no such file\nFix: check path","error_kind":"error"}"#,
+    );
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"c1","name":"get_satellite_data","summary":"get_satellite_data: sentinel2"}"#,
+    );
+    app.status = Status::Waiting;
+    app.set_activity(Some(Activity::ToolExecuting("get_satellite_data".into())));
+    assert!(!key(&mut app, &mut child, K::Esc, Mod::NONE));
+    rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(!key(&mut app, &mut child, K::Esc, Mod::NONE));
+    feed(
+        &mut app,
+        r#"{"type":"done","response":"","cancelled":true,"status":{}}"#,
+    );
+    let text = text_of(&render(&mut app, 120, 24).0);
+    assert!(text.contains("failed: no such file"), "{text}");
+    assert!(text.contains("⊘ ") && text.contains("cancelled"), "{text}");
+    assert_eq!(text.matches("Stopped at your request").count(), 1, "{text}");
+    assert!(!text.contains("Still stopping") && !text.contains("cancel requested"));
+}
+
+#[test]
+fn ctrl_r_resumes_after_cancel_and_explains_when_idle() {
+    let (mut child, rx) = pipe_child();
+    let mut app = test_app();
+    app.session_open = true;
+    key(&mut app, &mut child, K::Char('r'), Mod::CONTROL);
+    let text = text_of(&render(&mut app, 120, 24).0);
+    assert!(text.contains("nothing to resume"), "{text}");
+    assert!(!text.contains("Ctrl+R resume"), "{text}");
+
+    app.status = Status::Waiting;
+    feed(
+        &mut app,
+        r#"{"type":"done","response":"","cancelled":true,"status":{}}"#,
+    );
+    assert!(text_of(&render(&mut app, 120, 24).0).contains("Ctrl+R resume"));
+    key(&mut app, &mut child, K::Char('r'), Mod::CONTROL);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+        json!({"type":"resume"})
+    );
+    assert_eq!(app.status, Status::Waiting);
+    feed(&mut app, r#"{"type":"done","response":"ok","status":{}}"#);
+    assert!(!text_of(&render(&mut app, 120, 24).0).contains("Ctrl+R resume"));
+}
+
+#[test]
+fn artifacts_list_shows_analysis_files_with_size_and_age() {
+    let mut app = test_app();
+    feed(
+        &mut app,
+        r#"{"type":"list","kind":"artifacts","items":["232b023937af"],"files":[{"path":"/ws/.atlas/analysis/figures/ndvi.png","size":204800,"mtime":1.0},{"path":"/ws/.atlas/analysis/tables/area.csv","size":120,"mtime":1.0}]}"#,
+    );
+    let screen = text_of(&render(&mut app, 140, 30).0);
+    assert!(
+        screen.contains("/ws/.atlas/analysis/figures/ndvi.png")
+            && screen.contains("200 KB")
+            && screen.contains("120 B")
+            && screen.contains("d ago")
+            && !screen.contains("232b023937af")
+    );
+    let mut bare = test_app();
+    feed(
+        &mut bare,
+        r#"{"type":"list","kind":"artifacts","items":["abc123"]}"#,
+    );
+    assert!(text_of(&render(&mut bare, 120, 20).0).contains("artifacts: abc123"));
+}
+
+#[test]
+fn running_and_finished_fetch_rows_show_source_and_dates() {
+    let mut app = test_app();
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"a","name":"get_satellite_data","summary":"get_satellite_data sentinel2 2024-06-01..2024-06-30 34.10,-118.50"}"#,
+    );
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"b","name":"get_satellite_data","summary":"get_satellite_data landsat8 2024-05-01..2024-05-31 34.10,-118.50"}"#,
+    );
+    feed(
+        &mut app,
+        r#"{"type":"step","call_id":"c","name":"get_satellite_data","summary":"","ok":true,"duration_ms":5,"arguments":{"data_type":"optical","sources":["sentinel1"],"start_date":"2024-01-01","end_date":"2024-01-31"}}"#,
+    );
+    let text = text_of(&render(&mut app, 140, 24).0);
+    assert!(
+        text.contains("Fetch satellite data sentinel2 2024-06-01..2024-06-30"),
+        "{text}"
+    );
+    assert!(text.contains("landsat8 2024-05-01..2024-05-31"), "{text}");
+    assert!(text.contains("sentinel1 2024-01-01..2024-01-31"), "{text}");
+}
+
+#[test]
+fn collapsed_label_skips_header_only_first_line() {
+    let entry = crate::app::ToolEntry {
+        data: crate::protocol::StepPayload {
+            name: "find_scenes".into(),
+            ok: false,
+            error: Some("Invalid arguments for find_scenes:\n  field required".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let label = entry.collapsed_label();
+    assert!(label.contains("failed: field required"), "{label}");
+    assert!(!label.contains("Invalid arguments"), "{label}");
+}
+
+#[test]
+fn argument_summary_fallback_and_cancel_text_without_kind() {
+    let (mut app, ..) = {
+        let (child, rx) = pipe_child();
+        (App::default(), child, rx)
+    };
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"c1","name":"get_satellite_data","summary":""}"#,
+    );
+    feed(
+        &mut app,
+        r#"{"type":"step","call_id":"c1","name":"get_satellite_data","ok":false,"summary":"","error":"tool cancelled by the user","arguments":{"stack":"s2-burn"}}"#,
+    );
+    let text = text_of(&render(&mut app, 120, 24).0);
+    assert!(text.contains("s2-burn"), "{text}");
+}
+
+#[test]
+fn human_size_switches_to_mb_near_a_megabyte() {
+    assert_eq!(super::app::human_size(1_048_500), "1.0 MB");
+    assert_eq!(super::app::human_size(2048), "2 KB");
+}
+
+#[test]
+fn artifact_row_keeps_absolute_path_and_shortens_home() {
+    assert_eq!(
+        crate::app::tilde_path("/Users/u/ws/.atlas/analysis/a.png", Some("/Users/u")),
+        "~/ws/.atlas/analysis/a.png"
+    );
+    assert_eq!(
+        crate::app::tilde_path("/Users/uu/a.png", Some("/Users/u")),
+        "/Users/uu/a.png"
+    );
+    assert_eq!(crate::app::tilde_path("/ws/a.png", None), "/ws/a.png");
+}
+
+#[test]
+fn argument_summary_includes_bbox_dict_location() {
+    let args: serde_json::Value = serde_json::from_str(
+        r#"{"sources":["sentinel2"],"start_date":"2024-06-01","end_date":"2024-06-30","bbox":{"west":-118.5,"south":34.0,"east":-118.0,"north":34.5}}"#,
+    )
+    .unwrap();
+    let s = crate::app::argument_summary(Some(&args));
+    assert!(
+        s.contains("sentinel2") && s.contains("-118.50,34.00,-118.00,34.50"),
+        "{s}"
+    );
+}
+
+#[test]
+fn argument_summary_uses_polygon_envelope() {
+    let args: serde_json::Value = serde_json::from_str(
+        r#"{"sources":["sentinel2"],"start_date":"2024-06-01","end_date":"2024-06-30","polygon":[[-118.5,34.0],[-118.0,34.0],[-118.0,34.5]]}"#,
+    )
+    .unwrap();
+    let s = crate::app::argument_summary(Some(&args));
+    assert!(s.contains("-118.50,34.00,-118.00,34.50"), "{s}");
+}
+
+#[test]
+fn argument_summary_bad_bbox_falls_back_to_polygon() {
+    let args: serde_json::Value = serde_json::from_str(
+        r#"{"sources":["sentinel2"],"bbox":"oops","polygon":[[-118.5,34.0],[-118.0,34.5]]}"#,
+    )
+    .unwrap();
+    let s = crate::app::argument_summary(Some(&args));
+    assert!(s.contains("-118.50,34.00,-118.00,34.50"), "{s}");
+}
+
+#[test]
+fn collapsed_label_keeps_wide_location_with_two_sources() {
+    let args: serde_json::Value = serde_json::from_str(
+        r#"{"sources":["sentinel2","landsat8"],"start_date":"2024-06-01","end_date":"2024-06-10","bbox":{"west":-122.5,"south":37.7,"east":-122.4,"north":37.8}}"#,
+    )
+    .unwrap();
+    let entry = crate::app::ToolEntry {
+        data: crate::protocol::StepPayload {
+            name: "get_satellite_data".into(),
+            arguments: Some(args),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let label = entry.collapsed_label();
+    assert!(label.contains("-122.50,37.70,-122.40,37.80"), "{label}");
+}
+
+#[test]
+fn bash_cancel_result_marks_row_cancelled() {
+    let mut app = test_app();
+    feed(
+        &mut app,
+        r#"{"type":"tool_start","call_id":"b1","name":"bash","summary":"bash: sleep 120"}"#,
+    );
+    app.cancel_stage = 1;
+    feed(
+        &mut app,
+        r#"{"type":"step","call_id":"b1","name":"bash","summary":"bash: sleep 120","ok":true,"duration_ms":14400,"text":"Command cancelled\nstdout:\n\nstderr:\n"}"#,
+    );
+    let screen = text_of(&render(&mut app, 120, 24).0);
+    assert!(screen.contains("cancelled"), "{screen}");
 }

@@ -256,8 +256,10 @@ fn push_tool(
 ) {
     let (t, d, hit) = (r.theme, &tool.data, tool.has_details().then_some(idx));
     let bg = [t.bg_base, t.bg_surface][usize::from(sel)];
+    let cancelled = !tool.running && tool.is_cancelled();
     let (icon, icon_fg) = match (tool.running, d.ok, tool.expanded) {
         (true, _, _) => (format!("{spinner} "), t.accent),
+        (false, _, _) if cancelled => ("⊘ ".into(), t.yellow),
         (false, false, true) => ("▾ ".into(), t.red),
         (false, false, false) => ("◆ ".into(), t.red),
         (false, true, true) => ("▾ ".into(), t.green),
@@ -265,6 +267,7 @@ fn push_tool(
     };
     let fg = match (sel, !tool.running && !d.ok) {
         (true, _) => t.fg,
+        (false, true) if cancelled => t.yellow,
         (false, true) => t.red,
         _ => t.muted_bright,
     };
