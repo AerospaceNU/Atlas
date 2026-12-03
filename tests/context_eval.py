@@ -42,7 +42,7 @@ from atlas.agent.contracts import (
 )
 from atlas.agent.tools.todo import UpdatePlanTool
 
-AOI = [-95.80, 29.50, -95.10, 30.10]
+AOI = {"west": -95.80, "south": 29.50, "east": -95.10, "north": 30.10}
 START_DATE = "2024-08-20"
 END_DATE = "2024-09-10"
 PRE_END = "2024-08-27"
@@ -63,7 +63,6 @@ PLAN_STEPS = [
     "Render maps and export GeoTIFF",
     "Write the summary",
 ]
-STACK_WRITERS = frozenset({"prepare_stack", "band_math"})
 DEFAULT_LIMIT_TOKENS = 20_000
 DEFAULT_TOOL_CALLS = 172
 SYSTEM_PROMPT = (
@@ -86,6 +85,8 @@ class Outcome:
     error: bool = False
     run_id: str | None = None
     error_code: str | None = None
+    # Id of the stack this call writes (the tool prints it; ``name`` may be unset).
+    stack: str | None = None
 
 
 @dataclass
@@ -121,7 +122,7 @@ class _ScriptedTool(Tool):
             self._state.last_error = outcome.error_code or ""
             raise ValueError(outcome.text)
         # Expected stacks come from the script's own definition, not from parsing results.
-        written = outcome.arguments.get("name") if outcome.tool in STACK_WRITERS else None
+        written = outcome.stack
         if written and written not in self._state.stacks:
             self._state.stacks.append(written)
         return ToolResult(text=outcome.text)
@@ -180,6 +181,11 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
     for index, (collection, sensor) in enumerate(
         [("sentinel-2-l2a", "pre"), ("sentinel-2-l2a", "post"), ("sentinel-1-rtc", "vv")]
     ):
+        kind_args = (
+            {"data_type": "sar", "sources": ["sentinel1"], "orbit": "descending"}
+            if collection == "sentinel-1-rtc"
+            else {"data_type": "optical", "sources": ["sentinel2"]}
+        )
         rid = next_run()
         window = {
             "pre": (START_DATE, PRE_END),
@@ -190,7 +196,7 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
             Outcome(
                 "get_satellite_data",
                 {
-                    "collection": collection,
+                    **kind_args,
                     "bbox": AOI,
                     "start_date": window[0],
                     "end_date": window[1],
@@ -227,6 +233,7 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
                 f"stack {stack}: 6x2580x2210, 10 m, EPSG:32615, 2 scenes\n"
                 f"stored .atlas/analysis/stacks/{stack}/\nrun: {rid}",
                 run_id=rid,
+                stack=stack,
             )
         )
 
@@ -240,7 +247,7 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
             step = step_now
             out.append(plan(step))
             continue
-        kind = n % 8
+        kind = n % 10
         rid = next_run()
         derived = f"flood_v{cycle}"
         if kind == 0:
@@ -255,6 +262,7 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
                     f"stack: {derived}, 1 layer(s), unit none\nlayer ndwi min -0.61 max 0.74 "
                     f"mean 0.09\nrun: {rid}",
                     run_id=rid,
+                    stack=derived,
                 )
             )
         elif kind == 1:
@@ -262,8 +270,11 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
                 Outcome(
                     "classify",
                     {"stack": derived, "method": "otsu", "threshold": 0.12 + cycle / 1000},
-                    f"classified {derived}: water 18.{cycle % 10}% of valid pixels\nrun: {rid}",
+                    f"classified {derived}:ndwi (otsu {0.12 + cycle / 1000:.3f}) -> stack "
+                    f"{derived}_class layer class\nvalid_px 5702400/aoi_px 5702400 "
+                    f"(valid_fraction 1)\nrun: {rid}",
                     run_id=rid,
+                    stack=f"{derived}_class",
                 )
             )
         elif kind == 2:
@@ -321,6 +332,30 @@ def build_script(tool_calls: int = DEFAULT_TOOL_CALLS) -> list[Outcome]:
                     {"stack": derived, "palette": "water"},
                     f"rendered .atlas/analysis/figures/{derived}.png 1280x1100\nrun: {rid}",
                     run_id=rid,
+                )
+            )
+        elif kind == 8:
+            out.append(
+                Outcome(
+                    "change_detect",
+                    {"stack": BASE_STACKS[0], "stack_b": BASE_STACKS[1], "layer": "B08"},
+                    f"change diff {BASE_STACKS[0]} -> {BASE_STACKS[1]} on B08 delta=0.0{cycle % 10}"
+                    f" -> stack change_{cycle}\nvalid in both dates: 5702400/aoi_px 5702400 "
+                    f"(valid_fraction 1)\nrun: {rid}",
+                    run_id=rid,
+                    stack=f"change_{cycle}",
+                )
+            )
+        elif kind == 9:
+            out.append(
+                Outcome(
+                    "composite",
+                    {"stack": BASE_STACKS[2], "method": "median"},
+                    f"composite median of 14 dates 2024-01-02..2024-03-30, mask=qa\n"
+                    f"stack comp_{cycle}: 2 layer(s) + count, 2580x2210, 10 m, EPSG:32615\n"
+                    f"clear dates per px min/median/max: 3/9/14\nrun: {rid}",
+                    run_id=rid,
+                    stack=f"comp_{cycle}",
                 )
             )
         else:
@@ -408,7 +443,7 @@ def _facts(expected: dict[str, str]) -> dict[str, tuple[str, ...]]:
     return {
         "stack_ids": stacks,
         "latest_run": (f"run: {expected['latest_run']}",) if expected["latest_run"] else (),
-        "aoi": (",".join(f"{v:g}" for v in AOI),),
+        "aoi": tuple(f'"{k}":{v:g}' for k, v in AOI.items()),
         "date_range": WINDOW_DATES,
         "point": (str(POINT[0]), str(POINT[1])),
         "plan_step": (expected["plan_step"],) if expected["plan_step"] else (),
@@ -534,6 +569,7 @@ def run_eval(
         if retention
         else 0.0,
         "median_tokens": statistics.median(model.tokens),
+        "total_prompt_tokens": sum(model.tokens),
         "p95_tokens": _percentile(model.tokens, 0.95),
         "stability": stability,
         "stability_pairs": pair_count,

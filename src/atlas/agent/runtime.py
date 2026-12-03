@@ -62,10 +62,12 @@ CHARS_PER_TOKEN = 4
 MAX_CONTEXT_TOKENS = 1_000_000
 COMPACT_PREVIEW_CHARS = 500
 KEEP_RECENT_MESSAGES = 6
-# Compact to 55% (not 80%): fewer, larger compactions. Each one invalidates the provider prefix
-# cache once, and a lower floor leaves ~30 points of headroom before the next, at the price of
+# Explicit-limit callers (manual /compact, overflow retry) work toward 80% of their limit.
+_COMPACT_TARGET_FRACTION = 0.8
+# The automatic trigger compacts to 55%: fewer, larger compactions. Each one invalidates the
+# provider prefix cache once, and a lower floor leaves headroom before the next, at the price of
 # dropping more history per compaction (kept facts live in the rolling digest).
-_COMPACT_TARGET_FRACTION = 0.55
+_AUTO_COMPACT_TARGET_FRACTION = 0.55
 _COMPACT_TRIGGER_FRACTION = 0.85
 
 
@@ -118,7 +120,7 @@ _DIGEST_EDIT_TOOLS = frozenset({"edit_file", "patch_file", "write_file", "apply_
 _NOTE_CHARS = 200
 _DIGEST_CAPS = {
     "state": 10,
-    "stacks": 48,
+    "stacks": 128,
     "edited": 24,
     "read": 24,
     "commands": 12,
@@ -142,13 +144,31 @@ _STACK_MAP_ARGUMENTS = frozenset({"inputs"})
 _STACK_PRODUCERS = frozenset(
     {"band_math", "classify", "change_detect", "composite", "prepare_stack"}
 )
-# Tools whose result headers name a stack: ``stack: <id>, N layer(s)`` (band_math) and
-# ``stack <id>: NxHxW`` (prepare_stack). Other tools (bash output) are never scanned.
-_STACK_RESULT_TOOLS = _STACK_PRODUCERS | frozenset({"inspect_stack"})
-_STACK_LINE_RE = re.compile(
-    r"^stack(?:: | )([A-Za-z0-9_.\-]+)(?: \(reused, unchanged\))?(?=, \d+ layer|: \d+x)",
-    re.MULTILINE,
+# Result lines that name a stack the tool wrote, as the real satellite and model tools print them:
+#   band_math      ``stack: <id>[ (reused, unchanged)], N layer(s), ...``
+#   prepare_stack  ``stack <id>: LxHxW, ...``
+#   composite      ``stack <id>: N layer(s) + count, ...``
+#   classify       ``classified a:l (how) -> stack <id> layer class``
+#   change_detect  ``change m a -> b on l delta=x -> stack <id>``
+#   model tools    ``product: stack <id>, layer <name>``
+_STACK_ID = r"([A-Za-z0-9_.\-]{1,64})"
+_STACK_RESULT_RES = (
+    re.compile(
+        rf"^stack(?:: | ){_STACK_ID}(?: \(reused, unchanged\))?(?=, \d+ layer|: \d+ layer|: \d+x)",
+        re.MULTILINE,
+    ),
+    re.compile(rf"-> stack {_STACK_ID}(?=[ ,.]|$)", re.MULTILINE),
+    re.compile(rf"^product: stack {_STACK_ID}(?=,)", re.MULTILINE),
 )
+_STACK_ID_RE = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
+# Tools whose results are free text (files, shell output, web pages); never scanned for stacks.
+_TEXT_RESULT_TOOLS = frozenset(
+    {
+        "bash", "run_tests", "read_file", "read_files", "grep", "glob", "ls", "outline",
+        "find_references", "diagnostics", "git_status", "git_diff", "git_commit", "web_fetch",
+        "jobs", "read_plan", "update_plan", "spawn_agent", "list_tools", "satellite_guide",
+    }
+)  # fmt: skip
 
 # Tool calls in one assistant turn are independent, so they run concurrently.
 # The cap keeps a model that emits twenty calls from opening twenty shells.
@@ -677,7 +697,11 @@ class Agent:
             )
             if _estimate_tokens(messages) > trigger:
                 change = _compact(
-                    messages, protected_user=current_user, root=self.artifacts.root, limit=limit
+                    messages,
+                    protected_user=current_user,
+                    root=self.artifacts.root,
+                    limit=limit,
+                    target_fraction=_AUTO_COMPACT_TARGET_FRACTION,
                 )
                 _merge_compaction(compaction, change)
                 if _estimate_tokens(messages) > limit:
@@ -1752,6 +1776,7 @@ def _compact(
     protected_user: ChatMessage | None = None,
     root: Path | None = None,
     limit: int | None = None,
+    target_fraction: float = _COMPACT_TARGET_FRACTION,
 ) -> ContextCompaction:
     """Shorten observations, then replace dropped tool exchanges with a digest.
 
@@ -1761,7 +1786,7 @@ def _compact(
     system digest so later turns keep edited and read files, commands, errors,
     assistant notes, and the plan. Every user request that is not a tool
     observation is protected. ``limit`` is the token trigger; None reads the
-    module constant ``MAX_CONTEXT_TOKENS`` at call time. Work toward 55% of it.
+    module constant ``MAX_CONTEXT_TOKENS`` at call time. Work toward ``target_fraction`` (80%) of it.
     """
     if limit is None:
         limit = MAX_CONTEXT_TOKENS
@@ -1798,7 +1823,7 @@ def _compact(
     }
     if digest_index is not None:
         protected.add(digest_index)
-    target = int(limit * _COMPACT_TARGET_FRACTION) * CHARS_PER_TOKEN
+    target = int(limit * target_fraction) * CHARS_PER_TOKEN
 
     for index, message in enumerate(messages):
         if total <= target:
@@ -1887,8 +1912,8 @@ def _collect_digest(
             continue
         read.extend(result.artifacts)
         read.extend(_saved_paths(result.text))
-        if name in _STACK_RESULT_TOOLS:
-            stacks.extend(_STACK_LINE_RE.findall(result.text))
+        if name not in _TEXT_RESULT_TOOLS:
+            stacks.extend(_result_stack_ids(result.text))
         command = _command_summary(current_call, result.text, name)
         if command:
             commands.append(command)
@@ -1979,10 +2004,16 @@ def _merge_state(existing: Sequence[str], new: Sequence[str]) -> list[str]:
 
 
 def _stack_ids(value: Any) -> list[str]:
-    """Return ``value`` as a stack id list when it is a usable string id."""
-    if isinstance(value, str) and value and value != "latest":
+    """Return ``value`` as a stack id list when it is a plain id (no spaces, paths, newlines)."""
+    if isinstance(value, str) and value != "latest" and _STACK_ID_RE.fullmatch(value):
         return [value]
     return []
+
+
+def _result_stack_ids(text: str) -> list[str]:
+    """Return the ids of stacks a satellite or model tool result reports having written."""
+    found = [(m.start(), m.group(1)) for rx in _STACK_RESULT_RES for m in rx.finditer(text)]
+    return [stack_id for _, stack_id in sorted(found)]
 
 
 def _saved_paths(text: str) -> list[str]:
