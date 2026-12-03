@@ -113,7 +113,20 @@ _NUDGE_EMPTY = (
 )
 _DIGEST_EDIT_TOOLS = frozenset({"edit_file", "patch_file", "write_file", "apply_patch"})
 _NOTE_CHARS = 200
-_DIGEST_CAPS = {"edited": 24, "read": 24, "commands": 12, "errors": 12, "notes": 8, "plan": 12}
+_DIGEST_CAPS = {
+    "state": 12,
+    "stacks": 48,
+    "edited": 24,
+    "read": 24,
+    "commands": 12,
+    "errors": 12,
+    "notes": 8,
+    "plan": 12,
+}
+# Scope arguments the model sets once and the work keeps relying on (area, period).
+_STATE_ARGUMENTS = frozenset({"bbox", "aoi", "start_date", "end_date", "date_range", "dates"})
+_STACK_ARGUMENTS = frozenset({"stack_id", "stack", "out", "source_stack"})
+_STACK_LINE_RE = re.compile(r"^stack: (\S+)", re.MULTILINE)
 
 # Tool calls in one assistant turn are independent, so they run concurrently.
 # The cap keeps a model that emits twenty calls from opening twenty shells.
@@ -1674,6 +1687,8 @@ class _Digest:
     """What the model still needs from tool exchanges that left the context."""
 
     dropped: int = 0
+    state: list[str] = field(default_factory=list)
+    stacks: list[str] = field(default_factory=list)
     edited: list[str] = field(default_factory=list)
     read: list[str] = field(default_factory=list)
     commands: list[str] = field(default_factory=list)
@@ -1683,6 +1698,8 @@ class _Digest:
 
 
 _DIGEST_SECTIONS = (
+    ("state", "State:"),
+    ("stacks", "Stacks:"),
     ("edited", "Edited:"),
     ("read", "Read:"),
     ("commands", "Commands:"),
@@ -1818,9 +1835,12 @@ def _collect_digest(
     commands: list[str] = []
     errors: list[str] = []
     notes: list[str] = []
+    state: list[str] = []
+    stacks: list[str] = []
     for index in indexes:
         message = messages[index]
         for tool_call in message.tool_calls:
+            _add_state_arguments(tool_call.arguments, state, stacks)
             if tool_call.name not in _DIGEST_EDIT_TOOLS:
                 _add_argument_paths(tool_call.arguments, read)
             elif tool_call.id not in failed_calls:
@@ -1845,6 +1865,7 @@ def _collect_digest(
             continue
         read.extend(result.artifacts)
         read.extend(_saved_paths(result.text))
+        stacks.extend(_STACK_LINE_RE.findall(result.text))
         command = _command_summary(current_call, result.text, name)
         if command:
             commands.append(command)
@@ -1853,6 +1874,8 @@ def _collect_digest(
     edited, read, commands, errors, notes = (
         [_one_line(value) for value in values] for values in (edited, read, commands, errors, notes)
     )
+    digest.state = _unique([_one_line(v) for v in state])[-_DIGEST_CAPS["state"] :]
+    digest.stacks = _unique(stacks)[-_DIGEST_CAPS["stacks"] :]
     digest.edited = _unique(edited)[-_DIGEST_CAPS["edited"] :]
     digest.read = [path for path in _unique(read) if path not in digest.edited]
     digest.read = digest.read[-_DIGEST_CAPS["read"] :]
@@ -1860,6 +1883,15 @@ def _collect_digest(
     digest.errors = _unique(errors)[-_DIGEST_CAPS["errors"] :]
     digest.notes = _unique(notes)[-_DIGEST_CAPS["notes"] :]
     return digest
+
+
+def _add_state_arguments(arguments: dict[str, Any], state: list[str], stacks: list[str]) -> None:
+    """Collect scope arguments (area, dates) and stack ids from one tool call."""
+    for key, value in arguments.items():
+        if key in _STATE_ARGUMENTS and value not in (None, "", []):
+            state.append(f"{key}={json.dumps(value, separators=(',', ':'))}")
+        elif key in _STACK_ARGUMENTS and isinstance(value, str) and value:
+            stacks.append(value)
 
 
 def _saved_paths(text: str) -> list[str]:
@@ -1993,6 +2025,11 @@ def _merge_digest(existing: _Digest, new: _Digest) -> _Digest:
         if name == "plan":
             merged.plan = list(new.plan or existing.plan)
             continue
+        if name == "state":
+            # One live value per argument: the newest call wins.
+            latest = {line.split("=", 1)[0]: line for line in [*existing.state, *new.state]}
+            merged.state = list(latest.values())[-limit:]
+            continue
         combined = _unique([*getattr(existing, name), *getattr(new, name)])
         setattr(merged, name, combined[-limit:])
     merged.read = [path for path in merged.read if path not in merged.edited]
@@ -2013,7 +2050,9 @@ def _render_digest(digest: _Digest) -> str:
 def _trim_digest(digest: _Digest) -> None:
     """Drop the oldest entry of the largest section until the message fits its cap."""
     while len(_render_digest(digest)) > _DIGEST_LIMIT_CHARS:
-        groups: list[list[str]] = [getattr(digest, name) for name, _ in _DIGEST_SECTIONS]
+        groups: list[list[str]] = [
+            getattr(digest, name) for name, _ in _DIGEST_SECTIONS if name != "state"
+        ]
         largest = max(groups, key=len)
         if not largest:
             return
