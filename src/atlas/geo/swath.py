@@ -14,7 +14,6 @@ import warnings
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -52,16 +51,10 @@ class Variable:
     tags: dict[str, str]
 
 
-def _open_variable(rio: Any, path: Path, var: str) -> Any:
-    try:
-        return rio.open(f'NETCDF:"{path}":{var}')
-    except Exception as exc:
-        raise GeoError(
-            fix(
-                f"{path.name} has no readable variable {var!r} ({exc}).",
-                "re-pull the file, or check the variable name with gdalinfo",
-            )
-        ) from exc
+def _candidates(var: str) -> list[str]:
+    """The name as given, then its leaf: a flat file (no groups) has ``x``, not ``/PRODUCT/x``."""
+    leaf = var.rsplit("/", 1)[-1]
+    return [var] if leaf == var else [var, leaf]
 
 
 def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
@@ -83,13 +76,28 @@ def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
     rio = require_rasterio()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # NetCDF swaths carry no geotransform by design
-        with _open_variable(rio, path, var) as ds:
-            raw = ds.read(1)
-            scale = float(ds.scales[0]) if ds.scales and ds.scales[0] is not None else 1.0
-            offset = float(ds.offsets[0]) if ds.offsets and ds.offsets[0] is not None else 0.0
-            fill = None if ds.nodata is None else float(ds.nodata)
-            tags = dict(ds.tags(1))
-            dtype = str(ds.dtypes[0])
+        error: Exception | None = None
+        for name in _candidates(var):
+            try:
+                with rio.open(f'NETCDF:"{path}":{name}') as ds:
+                    raw = ds.read(1)
+                    scale = float(ds.scales[0]) if ds.scales and ds.scales[0] is not None else 1.0
+                    offset = (
+                        float(ds.offsets[0]) if ds.offsets and ds.offsets[0] is not None else 0.0
+                    )
+                    fill = None if ds.nodata is None else float(ds.nodata)
+                    tags = dict(ds.tags(1))
+                    dtype = str(ds.dtypes[0])
+                break
+            except Exception as exc:
+                error = exc
+        else:
+            raise GeoError(
+                fix(
+                    f"{path.name} has no readable variable {var!r} ({error}).",
+                    "re-pull the file, or check the variable name with gdalinfo",
+                )
+            ) from error
     data = raw.astype(np.float64)
     if decode:
         if fill is not None:

@@ -75,9 +75,14 @@ class BandProfile(_Frozen):
     var_path: str | None = None
     geoloc_alias: str | None = None
     geoloc_vars: tuple[str, str] | None = None
+    qa_var: str | None = None
+    qa_var_preset: str | None = None
     """Swath products: ``var_path`` names the variable inside a NetCDF file whose pixels are
     located by 2D latitude/longitude variables. A data band names the alias of its geolocation
-    band (``geoloc_alias``); that band lists the ``(latitude, longitude)`` variables."""
+    band (``geoloc_alias``); that band lists the ``(latitude, longitude)`` variables. When
+    geolocation and quality sit in the same file as the data (TROPOMI), the data band lists
+    ``geoloc_vars`` itself and ``qa_var`` names the quality variable decoded by
+    ``qa_var_preset``."""
 
 
 class CollectionProfile(_Frozen):
@@ -241,7 +246,58 @@ _SLSTR_LST_BANDS: Final = (
     ),
 )
 
+_S5P_COLLECTIONS: Final = (
+    # alias, collection, label, variable, unit, native pixel (m)
+    (
+        "no2",
+        "sentinel-5p-l2-no2-offl",
+        "Sentinel-5P TROPOMI L2 NO2 (offline)",
+        "nitrogendioxide_tropospheric_column",
+        "mol/m2",
+        5500.0,
+    ),
+    (
+        "ch4",
+        "sentinel-5p-l2-ch4-offl",
+        "Sentinel-5P TROPOMI L2 CH4 (offline)",
+        "methane_mixing_ratio_bias_corrected",
+        "ppb",
+        7000.0,
+    ),
+    (
+        "co",
+        "sentinel-5p-l2-co-offl",
+        "Sentinel-5P TROPOMI L2 CO (offline)",
+        "carbonmonoxide_total_column",
+        "mol/m2",
+        7000.0,
+    ),
+)
+
+
+def _s5p(
+    alias: str, collection: str, label: str, var: str, unit: str, gsd: float
+) -> tuple[str, CollectionProfile]:
+    """One TROPOMI L2 product: a single NetCDF whose PRODUCT group holds data, qa_value and geo."""
+    band = BandProfile(
+        alias=alias,
+        keys=("Product",),
+        source_band=var,
+        gsd_m=gsd,
+        kind="continuous",
+        unit=unit,
+        var_path=f"/PRODUCT/{var}",
+        geoloc_vars=("/PRODUCT/latitude", "/PRODUCT/longitude"),
+        qa_var="/PRODUCT/qa_value",
+        qa_var_preset="s5p-qa-value",
+    )
+    return collection, CollectionProfile(
+        collection=collection, label=label, bands=(band,), extra_aliases={"qa": alias}
+    )
+
+
 PROFILES: Final[Mapping[str, CollectionProfile]] = {
+    **dict(_s5p(*row) for row in _S5P_COLLECTIONS),
     "sentinel-3-sl-2-lst-ntc": CollectionProfile(
         collection="sentinel-3-sl-2-lst-ntc",
         label="Sentinel-3 SLSTR L2 land surface temperature (NTC)",

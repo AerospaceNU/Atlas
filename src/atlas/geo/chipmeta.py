@@ -48,6 +48,8 @@ class BandInfo(_Model):
     geoloc_key: str | None = None
     geoloc_vars: list[str] | None = None
     role: str | None = None
+    qa_var: str | None = None
+    qa_var_preset: str | None = None
 
 
 class FileInfo(_Model):
@@ -179,6 +181,8 @@ class QaRule(TypedDict):
 
 
 QA_PRESETS: dict[str, dict[str, QaRule]] = {
+    # TROPOMI qa_value as percent words 0-100: the product's own advice is to keep > 75.
+    "s5p-qa-value": {"cloud": {"kind": "codes", "values": tuple(range(0, 76))}},
     "s2-scl": {
         "nodata": {"kind": "codes", "values": (0,)},
         "saturated": {"kind": "codes", "values": (1,)},

@@ -1,0 +1,177 @@
+"""Sentinel-5P TROPOMI NO2/CH4/CO: one NetCDF per orbit to an analysis stack, no network.
+
+The fixture is a flat NetCDF3 file written with scipy (no group support); the reader falls back
+from ``/PRODUCT/name`` to ``name`` for such files. Real products use the PRODUCT group.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import numpy as np
+import pytest
+from scipy.io import netcdf_file
+
+from atlas.agent.artifacts import LocalArtifactStore
+from atlas.agent.tools.band_math import BandMathTool
+from atlas.agent.tools.prepare_stack import PrepareStackTool
+from atlas.agent.tools.time_series import TimeSeriesTool
+from atlas.cli.download import download_assets
+from atlas.data.base import Asset, BBox, Scene, SceneKind
+from atlas.data.profiles import profile_for
+from atlas.geo.stack import Stack
+
+pytest.importorskip("rasterio")
+pytest.importorskip("pyproj")
+
+N_SCAN, N_PIX = 30, 20
+FILL = np.float32(9.969209968386869e36)
+BOX = [0.0, 51.1, 0.5, 51.4]
+
+PRODUCTS = {
+    "sentinel-5p-l2-no2-offl": ("no2", "nitrogendioxide_tropospheric_column", "mol/m2", 5.0e-5),
+    "sentinel-5p-l2-ch4-offl": ("ch4", "methane_mixing_ratio_bias_corrected", "ppb", 1850.0),
+    "sentinel-5p-l2-co-offl": ("co", "carbonmonoxide_total_column", "mol/m2", 0.03),
+}
+
+
+def _swath_nc(path: Path, var: str, level: float) -> bytes:
+    scan, pix = np.mgrid[0:N_SCAN, 0:N_PIX].astype(np.float64)
+    lat = 51.0 + scan * 0.0225  # ~2.5 km along track
+    lon = -0.3 + pix * 0.0425 + scan * 0.002  # ~3 km across
+    values = (level * (1.0 + 0.01 * scan)).astype(np.float32)
+    values[0, 0] = FILL
+    qa = np.full((N_SCAN, N_PIX), 100, dtype=np.int8)  # NetCDF3 has no unsigned byte
+    qa[15:20, 4:9] = 30  # cloudy: below the 0.75 threshold
+    nc = netcdf_file(str(path), "w")
+    nc.createDimension("scanline", N_SCAN)
+    nc.createDimension("ground_pixel", N_PIX)
+    for name, data, attrs in (
+        ("latitude", lat.astype(np.float32), {"_FillValue": FILL}),
+        ("longitude", lon.astype(np.float32), {"_FillValue": FILL}),
+        (var, values, {"_FillValue": FILL}),
+        ("qa_value", qa, {"_FillValue": np.int8(-1)}),
+    ):
+        v = nc.createVariable(name, data.dtype.str, ("scanline", "ground_pixel"))
+        v[:] = data
+        for key, value in attrs.items():
+            setattr(v, key, value)
+    nc.close()
+    return path.read_bytes()
+
+
+def _scene(collection: str, day: int = 1) -> Scene:
+    alias = PRODUCTS[collection][0]
+    sid = f"S5P_OFFL_L2__{alias.upper()}____202406{day:02d}T120000_TEST"
+    return Scene(
+        id=sid,
+        source=f"cdse_sentinel5p_{alias}",
+        collection=collection,
+        kind=SceneKind.atmosphere,
+        datetime=datetime(2024, 6, day, 12, tzinfo=UTC),
+        bbox=BBox(west=-1, south=50.9, east=1, north=51.8),
+        platform="sentinel-5p",
+        assets={
+            "Product": Asset(
+                href=f"https://example.test/odata/{sid}/Product.nc",
+                media_type="application/netcdf",
+                roles=["data"],
+            )
+        },
+    )
+
+
+def _pull(store: LocalArtifactStore, tmp_path: Path, collection: str, days: int = 1) -> list[Scene]:
+    """Pull ``days`` daily orbits; day n has n times the day-1 level."""
+    _alias, var, _unit, level = PRODUCTS[collection]
+    scenes = [_scene(collection, day) for day in range(1, days + 1)]
+    files = {
+        s.id: _swath_nc(tmp_path / f"{var}{day}.nc", var, level * day)
+        for day, s in enumerate(scenes, 1)
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=files[request.url.path.split("/")[-2]])
+
+    async def go() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            report = await download_assets(
+                scenes,
+                store.root / ".atlas" / "data",
+                http=http,
+                clients={},
+                asset_names=[PRODUCTS[collection][0]],
+                bbox=BBox(west=BOX[0], south=BOX[1], east=BOX[2], north=BOX[3]),
+            )
+        assert {o.status for o in report.outcomes} == {"saved"}
+
+    asyncio.run(go())
+    return scenes
+
+
+def _prepare(store: LocalArtifactStore, scenes: list[Scene], alias: str, name: str) -> Stack:
+    out: Any = PrepareStackTool().run(
+        {"scenes": [s.id for s in scenes], "bands": [alias], "bbox": BOX, "name": name}, store
+    )
+    assert f"stack {name}" in out.text, out.text
+    return Stack.open(name, store=store)
+
+
+@pytest.mark.parametrize("collection", list(PRODUCTS))
+def test_profiles_resolve(collection: str) -> None:
+    profile = profile_for(_scene(collection))
+    assert profile is not None
+    alias, var, unit, _ = PRODUCTS[collection]
+    band = profile.band(alias)
+    assert band is not None and band.unit == unit and band.var_path == f"/PRODUCT/{var}"
+    assert profile.band("qa") is band  # quality is the qa_value variable of the same file
+
+
+@pytest.mark.parametrize("collection", list(PRODUCTS))
+def test_stack_units_and_qa(tmp_path: Path, collection: str) -> None:
+    alias, _var, unit, level = PRODUCTS[collection]
+    store = LocalArtifactStore(tmp_path / "ws")
+    scenes = _pull(store, tmp_path, collection)
+    stack = _prepare(store, scenes, alias, f"{alias}_fix")
+    layer = stack.layer(alias)
+    assert layer.unit == unit and layer.kind == "continuous"
+    assert layer.quantity == ("mixing_ratio" if unit == "ppb" else "column_density")
+    data = stack.band(alias)
+    finite = data[np.isfinite(data)]
+    assert finite.size > 0.5 * data.size
+    assert finite.min() >= level * 0.99 and finite.max() <= level * 1.4
+    # qa_value <= 0.75 is a QA plane; the data underneath is still there
+    cloud = stack.plane("cloud")
+    assert 0 < cloud.sum() < cloud.size // 4
+    assert np.isfinite(data[cloud]).any()
+
+
+def test_no2_band_math_and_time_series_carry_units(tmp_path: Path) -> None:
+    store = LocalArtifactStore(tmp_path / "ws")
+    scenes = _pull(store, tmp_path, "sentinel-5p-l2-no2-offl", days=3)
+    _prepare(store, scenes, "no2", "no2_fix")
+    result = BandMathTool().run(
+        {
+            "stack": "no2_fix",
+            "expression": "no2@20240601 * 1e6",
+            "name": "no2_umol",
+            "unit": "umol/m2",
+        },
+        store,
+    )
+    assert "umol/m2" in result.text, result.text
+    derived = Stack.open("no2_umol", store=store)
+    values = derived.band("no2_umol")
+    values = values[np.isfinite(values)]
+    assert values.min() >= 49.0  # 5e-5 mol/m2 * 1e6 on the first date
+    # a bare layer name keeps mol/m2 and the column-density quantity
+    bare = BandMathTool().run(
+        {"stack": "no2_fix", "expression": "no2@20240602", "name": "no2_copy"}, store
+    )
+    assert "mol/m2" in bare.text, bare.text
+    ts: Any = TimeSeriesTool().run({"stack": "no2_fix", "layer": "no2"}, store)
+    assert "mol/m2" in ts.text, ts.text

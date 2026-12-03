@@ -1312,6 +1312,8 @@ def _swath_chip_meta(
     geoloc_key = None
     if band.geoloc_alias is not None:
         geoloc_key = resolve_asset(scene, band.geoloc_alias).key
+    elif band.geoloc_vars is not None and band.kind != "geolocation":
+        geoloc_key = key  # geolocation sits in the data file itself (TROPOMI PRODUCT group)
     aoi = None
     if bbox is not None:
         aoi = {"bbox": [bbox.west, bbox.south, bbox.east, bbox.north], "polygon": ring}
@@ -1330,6 +1332,8 @@ def _swath_chip_meta(
             var_path=band.var_path,
             geoloc_key=geoloc_key,
             geoloc_vars=list(band.geoloc_vars) if band.geoloc_vars else None,
+            qa_var=band.qa_var,
+            qa_var_preset=band.qa_var_preset,
             role="geolocation" if band.kind == "geolocation" else None,
         ),
         file=FileInfo(bytes=size, windowed=False, bytes_fetched=size),

@@ -50,6 +50,16 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   (`cloud` from bit 14 `summary_cloud`, `nodata` from bit 5 `unfilled`), never burned
   into the data. Use `band_math(expression="lst - 273.15", unit="degC")` for Celsius.
   Orphan pixels are not used. The `lst` guide topic holds the call sequence.
+- **Sentinel-5P TROPOMI (NetCDF, one file per orbit).** `cdse_sentinel5p_no2`
+  (`no2`, tropospheric column, `mol/m2`), `cdse_sentinel5p_ch4` (`ch4`, bias-corrected
+  mixing ratio, `ppb`) and `cdse_sentinel5p_co` (`co`, total column, `mol/m2`) publish one
+  `Product` asset: a 100-650 MB NetCDF4 whose `PRODUCT` group holds the variable,
+  `latitude`, `longitude` and `qa_value`. The download is whole and its sidecar records
+  all four variable paths. The swath reader is the one above; geolocation is read from
+  the data file itself. `qa_value` (0-100) becomes the `cloud` QA plane for values at or
+  below 75 (the product's own "discard" advice), never burned into the data. The
+  catalog has no cloud filter and the offline archive lags weeks behind real time. The
+  `tropomi` guide topic holds the call sequence.
 - **Valid pixels.** `valid("clear")` is finite in the used layers and none of
   nodata, saturated, cloud, cloud_shadow, cirrus, outside_aoi in this stack's
   planes or in `mask_with` stacks. Snow, water and adjacent stay valid.

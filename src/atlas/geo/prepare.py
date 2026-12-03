@@ -374,6 +374,34 @@ def _with_geolocation(found: Sequence[Source], store: LocalArtifactStore) -> lis
     return out
 
 
+def _with_embedded_qa(found: Sequence[Source]) -> list[Source]:
+    """Add the quality variable that shares a file with its data (TROPOMI ``qa_value``).
+
+    The extra source reads the same file as the data source, under the name ``qa``, and is
+    decoded through its QA preset like any other quality band.
+    """
+    out: list[Source] = []
+    for src in found:
+        out.append(src)
+        chip = src.chip
+        if chip is None or not chip.band.qa_var or not chip.band.qa_var_preset:
+            continue
+        band = chip.band.model_copy(
+            update={
+                "var_path": chip.band.qa_var,
+                "source_band": chip.band.qa_var,
+                "unit": None,
+                "qa_var": None,
+                "qa_var_preset": None,
+            }
+        )
+        qa_chip = chip.model_copy(
+            update={"alias": "qa", "band": band, "qa_preset": chip.band.qa_var_preset}
+        )
+        out.append(replace(src, chip=qa_chip, name="qa", band=chip.band.qa_var, categorical=True))
+    return out
+
+
 def discover(
     refs: Sequence[str],
     store: LocalArtifactStore,
@@ -403,7 +431,7 @@ def discover(
         unique.setdefault(src.path, src)
     if not unique:
         raise StackError(fix("nothing to prepare.", "scenes='last_pull' or files=[{path,...}]"))
-    return list(unique.values())
+    return _with_embedded_qa(list(unique.values()))
 
 
 # --------------------------------------------------------------------------- source geometry
