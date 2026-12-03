@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
@@ -370,3 +371,29 @@ def test_layer_scale_and_offset_must_be_finite() -> None:
         LayerRef(scale=float("nan"))
     with pytest.raises(ValidationError):
         LayerRef(offset=float("inf"))
+
+
+def test_from_scene_copies_layer_nodata_unit_and_gsd() -> None:
+    assets = {
+        "B04": Asset(href="https://example.com/b04.tif", nodata=0, unit="1", gsd_m=10),
+        "B09": Asset(href="https://example.com/b09.tif", gsd_m=60),
+        "SCL": Asset(href="https://example.com/scl.tif"),
+    }
+    layers = SceneCard.from_scene(scene(assets=assets, band_aliases={})).layers
+    assert (layers["B04"].nodata, layers["B04"].unit, layers["B04"].gsd_m) == (0.0, "1", 10.0)
+    assert layers["B09"].gsd_m == 60.0
+    assert (layers["SCL"].nodata, layers["SCL"].unit, layers["SCL"].gsd_m) == (None, None, None)
+
+
+def test_nan_nodata_survives_a_json_round_trip() -> None:
+    assets = {"a": Asset(href="https://example.com/a.tif", nodata=float("nan"))}
+    first = SceneCard.from_scene(scene(assets=assets, band_aliases={}))
+    again = SceneCard.model_validate_json(first.model_dump_json())
+    assert again.layers["a"].nodata is not None
+    assert math.isnan(again.layers["a"].nodata)
+
+
+def test_layer_gsd_must_be_positive_and_finite() -> None:
+    for bad in (0, -10, float("inf"), float("nan")):
+        with pytest.raises(ValidationError):
+            LayerRef(gsd_m=bad)

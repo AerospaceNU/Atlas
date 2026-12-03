@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from atlas.data.base import BBox, GeometryKind, Scene, SceneKind
 
-CARD_VERSION = 1
+CARD_VERSION = 2
 
 # STAC property names, in the order they are tried. A converter needs the
 # version: the Sentinel-2 offset depends on the processing baseline.
@@ -108,20 +108,30 @@ class LayerRef(BaseModel):
         roles: STAC roles exactly as the catalog gave them (``data``, ``cloud``,
             ``overview``, and so on). They are not mapped to a fixed set, so
             code that looks for a quality mask must read them, not assume them.
-        scale: Multiplier from the first ``raster:bands`` entry, when published.
-        offset: Additive term from the same entry, when published.
+        scale: Multiplier the catalog publishes for the asset. None when it
+            publishes none, or when the bands of a multi-band asset disagree.
+        offset: Additive term, with the same rule as ``scale``.
+        nodata: Stored value that means "no data", as the catalog published it.
+            NaN is a valid value, so mask with ``isnan``, not ``!=``.
+        unit: What the values mean once ``scale`` and ``offset`` are applied.
+        gsd_m: This layer's own resolution in metres. Bands of one scene can
+            differ, so it is not the card's ``gsd_m``.
         size_bytes: Full asset size reported by the catalog, when known.
         availability: ``absent``, ``windowed`` (a bbox chip), or ``full``.
         locator: Where the local file is. None exactly when ``absent``.
         window: Footprint of the chip. Set exactly when ``windowed``.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    # "constants" keeps a NaN nodata through JSON; the default writes null.
+    model_config = ConfigDict(extra="forbid", ser_json_inf_nan="constants")
 
     common_name: str | None = None
     roles: list[str] = Field(default_factory=list)
     scale: float | None = Field(default=None, allow_inf_nan=False)
     offset: float | None = Field(default=None, allow_inf_nan=False)
+    nodata: float | None = None
+    unit: str | None = None
+    gsd_m: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     size_bytes: int | None = Field(default=None, ge=0)
     availability: Availability = Availability.absent
     locator: Locator | None = None
@@ -306,6 +316,9 @@ class SceneCard(BaseModel):
                 roles=list(asset.roles),
                 scale=asset.scale,
                 offset=asset.offset,
+                nodata=asset.nodata,
+                unit=asset.unit,
+                gsd_m=asset.gsd_m,
                 size_bytes=asset.size_bytes,
             )
             for key, asset in scene.assets.items()
