@@ -1,8 +1,8 @@
 """NetCDF swath products onto a regular grid: variable reader and point gridding.
 
-Non-STAC swath products (Sentinel-3 SLSTR, later TROPOMI) store 2D latitude and
+Non-STAC swath products (Sentinel-3 SLSTR, later TROPOMI and SMAP) store 2D latitude and
 longitude arrays beside the data. ``read_variable`` reads one NetCDF variable through
-rasterio's bundled GDAL driver (rasterio is the ``geo`` extra; netCDF4 is not
+rasterio's bundled GDAL driver (rasterio is the ``geo`` extra; h5py and netCDF4 are not
 needed) and ``grid_points`` places the located pixels on a target ``Grid``. QA bit patterns
 are gridded by nearest neighbour only, so a flag word is never averaged. Gridding never
 burns a mask into data.
@@ -56,6 +56,7 @@ class Variable:
     fill: float | None
     dtype: str
     tags: dict[str, str]
+    driver: str = ""
 
 
 def _candidates(var: str) -> list[str]:
@@ -64,7 +65,21 @@ def _candidates(var: str) -> list[str]:
     return [var] if leaf == var else [var, leaf]
 
 
-def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
+def _open_strings(path: Path, var: str) -> list[tuple[str, str]]:
+    """GDAL dataset names to try: NetCDF driver by name and leaf, then the HDF5 driver.
+
+    SMAP files are plain HDF5, not always netCDF-conformant, so the HDF5 driver (which wants
+    ``//group/name``) is the fallback when the NetCDF driver refuses a variable.
+    """
+    names = [("netcdf", f'NETCDF:"{path}":{name}') for name in _candidates(var)]
+    if "/" in var:
+        names.append(("hdf5", f'HDF5:"{path}":/{var if var.startswith("/") else "/" + var}'))
+    return names
+
+
+def read_variable(
+    path: Path, var: str, *, decode: bool = True, driver: str | None = None
+) -> Variable:
     """Read one variable of a NetCDF file.
 
     Args:
@@ -72,6 +87,9 @@ def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
         var: Variable name inside the file.
         decode: Apply ``scale_factor``, ``add_offset`` and turn ``_FillValue`` into NaN.
             False returns the raw words (flag variables), with fill left in place.
+        driver: ``"netcdf"`` or ``"hdf5"`` to open only through that GDAL driver. Variables of
+            one file must share a driver (row order can differ), so callers pass the
+            ``Variable.driver`` of the data variable when reading its geolocation.
 
     Returns:
         The variable as float64 with its decoding parameters.
@@ -84,9 +102,11 @@ def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # NetCDF swaths carry no geotransform by design
         error: Exception | None = None
-        for name in _candidates(var):
+        for label, name in _open_strings(path, var):
+            if driver is not None and label != driver:
+                continue
             try:
-                with rio.open(f'NETCDF:"{path}":{name}') as ds:
+                with rio.open(name) as ds:
                     raw = ds.read(1)
                     scale = float(ds.scales[0]) if ds.scales and ds.scales[0] is not None else 1.0
                     offset = (
@@ -110,26 +130,30 @@ def read_variable(path: Path, var: str, *, decode: bool = True) -> Variable:
         if fill is not None:
             data[raw == raw.dtype.type(fill)] = np.nan
         data = data * scale + offset
-    return Variable(data, scale, offset, fill, dtype, tags)
+    return Variable(data, scale, offset, fill, dtype, tags, label)
 
 
 @lru_cache(maxsize=2)
 def _geoloc(
-    path: str, lat_var: str, lon_var: str, mtime: float
+    path: str, lat_var: str, lon_var: str, mtime: float, driver: str | None
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     del mtime  # cache key only: a re-pulled file must not serve stale coordinates
-    lat = read_variable(Path(path), lat_var).data
-    lon = read_variable(Path(path), lon_var).data
+    lat = read_variable(Path(path), lat_var, driver=driver).data
+    lon = read_variable(Path(path), lon_var, driver=driver).data
     if lat.shape != lon.shape:
         raise GeoError(fix(f"{lat_var} and {lon_var} differ in shape.", "re-pull the file"))
     return lat, lon
 
 
 def read_geolocation(
-    path: Path, lat_var: str, lon_var: str
+    path: Path, lat_var: str, lon_var: str, *, driver: str | None = None
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Return ``(lat, lon)`` degrees arrays; fill pixels are NaN."""
-    return _geoloc(str(path), lat_var, lon_var, path.stat().st_mtime)
+    """Return ``(lat, lon)`` degrees arrays; fill pixels are NaN.
+
+    ``driver`` forces the GDAL driver (see ``read_variable``) so a file's geolocation is
+    read the way its data variable was.
+    """
+    return _geoloc(str(path), lat_var, lon_var, path.stat().st_mtime, driver)
 
 
 def nominal_grid(lat: NDArray[np.float64], lon: NDArray[np.float64], gsd_m: float) -> Grid:

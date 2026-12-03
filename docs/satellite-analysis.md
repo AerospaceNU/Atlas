@@ -4,7 +4,7 @@ Reference for the typed satellite tools, the stack format, model plugins and the
 script path. The agent's own short version is `atlas geo guide TOPIC` (the
 `satellite_guide` tool serves the same text). Topics: `workflow`, `stack`, `masks`,
 `areas`, `models`, `render`, `recipes`, `scripts`, `limits`, and per source `lst`,
-`tropomi`, `fire`.
+`tropomi`, `smap`, `fire`.
 
 Needs `uv sync --extra geo --extra onnx` for reprojection, geographic inputs
 and learned models. Rule-based paths run without them.
@@ -70,6 +70,14 @@ transform, size, bounds, `pixel_area_m2`), `aoi`, `layers`, `qa`, `provenance`,
   address low-quality planes by name or through the `cloud` semantic, and use
   `mask="none"` to see unfiltered values. The catalog has no cloud filter and the offline
   archive lags weeks behind real time. The `tropomi` guide topic holds the call sequence.
+- **SMAP L3 passive soil moisture (HDF5, one file per day).** `smap_l3`
+  (`SPL3SMP_E`, 9 km EASE-Grid 2.0; not yet verified against a real file, only fixtures) publishes the
+  file under a granule-named `gov/...` https asset (the `s3_` twin needs AWS access and is
+  skipped); the profile finds it by glob and the alias is `soil_moisture` (`sm`). The AM
+  group (06:00 descending) supplies `soil_moisture` (`m3/m3`, quantity
+  `volumetric_fraction`), the 2D `latitude`/`longitude`, and `retrieval_qual_flag`, whose
+  bit 0 (retrieval not recommended) becomes the `lowqual` QA plane, never burned into the
+  data. Needs `EARTHDATA_TOKEN`. The `smap` guide topic holds the call sequence.
 - **FIRMS detections (points).** FIRMS stays search-only for `get_satellite_data`.
   `rasterize_detections(stack=ID, source="firms_viirs", value="count"|"frp")` runs the area
   search over the stack's AOI and dates (override with `start_date`/`end_date`) and bins the
