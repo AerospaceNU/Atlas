@@ -651,3 +651,26 @@ fn ctrl_r_resumes_after_cancel_and_explains_when_idle() {
     feed(&mut app, r#"{"type":"done","response":"ok","status":{}}"#);
     assert!(!text_of(&render(&mut app, 120, 24).0).contains("Ctrl+R resume"));
 }
+
+#[test]
+fn artifacts_list_shows_analysis_files_with_size_and_age() {
+    let mut app = test_app();
+    feed(
+        &mut app,
+        r#"{"type":"list","kind":"artifacts","items":["232b023937af"],"files":[{"path":"/ws/.atlas/analysis/figures/ndvi.png","size":204800,"mtime":1.0},{"path":"/ws/.atlas/analysis/tables/area.csv","size":120,"mtime":1.0}]}"#,
+    );
+    let screen = text_of(&render(&mut app, 140, 30).0);
+    assert!(
+        screen.contains("/ws/.atlas/analysis/figures/ndvi.png")
+            && screen.contains("200 KB")
+            && screen.contains("120 B")
+            && screen.contains("d ago")
+            && !screen.contains("232b023937af")
+    );
+    let mut bare = test_app();
+    feed(
+        &mut bare,
+        r#"{"type":"list","kind":"artifacts","items":["abc123"]}"#,
+    );
+    assert!(text_of(&render(&mut bare, 120, 20).0).contains("artifacts: abc123"));
+}
