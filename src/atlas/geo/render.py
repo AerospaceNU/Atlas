@@ -795,7 +795,7 @@ def _finish(
     d = _choose_d(stack.grid.shape, (side - lw) // npanels, side - cap_h)
     panels = panels_fn(d)
     up = _upscale_factor(panels[0].shape[:2], (side - lw) // npanels, side - cap_h) if d == 1 else 1
-    if up > 1:  # coarse grids (TROPOMI, SMAP) are a few dozen pixels wide: blow them up
+    if up > 1:  # coarse grids (TROPOMI) are a few dozen pixels wide: blow them up
         panels = [np.repeat(np.repeat(p, up, axis=0), up, axis=1) for p in panels]
     date_part = plan.stretch_line
     caption = f"{stack.id} | {plan.layer_label}{caption_extra} | {date_part}"

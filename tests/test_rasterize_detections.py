@@ -198,7 +198,7 @@ def test_sparse_count_layer_gets_a_visible_stretch() -> None:
 def test_coarse_grid_map_is_enlarged_not_a_postage_stamp(
     stack_and_store: tuple[Stack, LocalArtifactStore],
 ) -> None:
-    """A tiny raster (TROPOMI, SMAP scale) is drawn with enlarged cells, scale bar still true."""
+    """A tiny raster (TROPOMI scale) is drawn with enlarged cells, scale bar still true."""
     from atlas.geo.render import _upscale_factor
 
     assert _upscale_factor((17, 23), 650, 450) == 26

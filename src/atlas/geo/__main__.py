@@ -29,7 +29,6 @@ TOPICS: tuple[str, ...] = (
     "limits",
     "lst",
     "tropomi",
-    "smap",
     "fire",
 )
 
